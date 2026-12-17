@@ -7,9 +7,9 @@ on:
   workflow_call:
     inputs:
       toolkit_ref:
-        description: Git ref of suanova/ci-toolkit to run scripts from
+        description: Git ref of suanova/ci-toolkit to run scripts from (empty = current branch if it exists there, else main)
         type: string
-        default: main
+        default: ''
       runner_labels:
         description: Runner labels for all jobs
         type: string
@@ -63,11 +63,27 @@ jobs:
       instruction_b64: ${{ steps.validate.outputs.instruction_b64 }}
       base_branch: ${{ steps.validate.outputs.base_branch }}
     steps:
+      - name: Resolve CI toolkit ref
+        id: toolkit-ref
+        env:
+          REQUESTED_REF: ${{ inputs.toolkit_ref }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF}"
+          if [ -z "$ref" ]; then
+            ref="$BRANCH"
+            if ! git ls-remote --exit-code --heads https://github.com/suanova/ci-toolkit.git "refs/heads/${ref}" >/dev/null 2>&1; then
+              ref=main
+            fi
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout CI toolkit
         uses: actions/checkout@v7
         with:
           repository: suanova/ci-toolkit
-          ref: ${{ inputs.toolkit_ref }}
+          ref: ${{ steps.toolkit-ref.outputs.ref }}
           path: .ci-toolkit
           persist-credentials: false
 
@@ -135,12 +151,29 @@ jobs:
         if: always()
         run: git -c core.hooksPath=/dev/null checkout --force --detach "$GITHUB_SHA"
 
+      - name: Resolve CI toolkit ref
+        id: toolkit-ref
+        if: always() && !cancelled()
+        env:
+          REQUESTED_REF: ${{ inputs.toolkit_ref }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF}"
+          if [ -z "$ref" ]; then
+            ref="$BRANCH"
+            if ! git ls-remote --exit-code --heads https://github.com/suanova/ci-toolkit.git "refs/heads/${ref}" >/dev/null 2>&1; then
+              ref=main
+            fi
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout CI toolkit scripts
         if: always() && !cancelled()
         uses: actions/checkout@v7
         with:
           repository: suanova/ci-toolkit
-          ref: ${{ inputs.toolkit_ref }}
+          ref: ${{ steps.toolkit-ref.outputs.ref }}
           path: .ci-toolkit
           persist-credentials: false
           clean: false
@@ -251,11 +284,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Resolve CI toolkit ref
+        id: toolkit-ref
+        env:
+          REQUESTED_REF: ${{ inputs.toolkit_ref }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF}"
+          if [ -z "$ref" ]; then
+            ref="$BRANCH"
+            if ! git ls-remote --exit-code --heads https://github.com/suanova/ci-toolkit.git "refs/heads/${ref}" >/dev/null 2>&1; then
+              ref=main
+            fi
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout CI toolkit scripts
         uses: actions/checkout@v7
         with:
           repository: suanova/ci-toolkit
-          ref: ${{ inputs.toolkit_ref }}
+          ref: ${{ steps.toolkit-ref.outputs.ref }}
           path: .ci-toolkit
           persist-credentials: false
           clean: false

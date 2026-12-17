@@ -38,7 +38,6 @@ jobs:
     uses: suanova/ci-toolkit/.github/workflows/repo-agent.yaml@main
     secrets: inherit
     with:
-      toolkit_ref: main
       runner_labels: ${{ vars.CI_RUNNER_LABELS || 'ubuntu-latest' }}
       bot_client_id: ${{ vars.SUANOVA_BOT_CLIENT_ID }}
       llm_base_url: ${{ vars.AGENT_LLM_BASE_URL }}
@@ -49,15 +48,18 @@ Repository settings: variables `SUANOVA_BOT_CLIENT_ID`, `AGENT_LLM_BASE_URL`,
 `AGENT_LLM_MODEL`, `CI_RUNNER_LABELS` (optional), and secrets
 `SUANOVA_BOT_APP_PRIVATE_KEY`, `AGENT_LLM_API_KEY` (optional for cherry-pick only).
 
-## Branching
+## Toolkit refs
 
-The toolkit mirrors the product lines when needed:
+The reusable workflow reference in callers (`...@main`) is a static ref because
+GitHub Actions does not allow expressions in `uses:`. The scripts checkout is
+resolved per run instead:
 
-- `main` serves repositories on `main` (callers use `@main` and `toolkit_ref: main`).
-- Release lines get matching `release-*` branches when first needed (for example
-  `release-2.1`); callers on that product branch switch both the reusable
-  workflow ref and `toolkit_ref` to `release-2.1`. Fixes can be cherry-picked
-  from `main` to the release branch as needed.
+- Leave `toolkit_ref` empty: the workflow looks for a `suanova/ci-toolkit`
+  branch matching the current ref (`github.ref_name`; for `pull_request_target`
+  this is the PR base branch, for `issue_comment` the default branch) and falls
+  back to `main` when that branch does not exist.
+- Set `toolkit_ref` explicitly (tag, branch, or commit SHA) to pin the scripts
+  independent of the branch name.
 
-Keep the two refs aligned so the workflow logic and scripts come from the same
-toolkit revision per product branch.
+Create toolkit `release-*` branches only when a product line needs a divergent
+set of scripts; callers do not have to change at feature freeze.

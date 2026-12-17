@@ -48,3 +48,16 @@ jobs:
 Repository settings: variables `SUANOVA_BOT_CLIENT_ID`, `AGENT_LLM_BASE_URL`,
 `AGENT_LLM_MODEL`, `CI_RUNNER_LABELS` (optional), and secrets
 `SUANOVA_BOT_APP_PRIVATE_KEY`, `AGENT_LLM_API_KEY` (optional for cherry-pick only).
+
+## Branching
+
+The toolkit mirrors the product lines when needed:
+
+- `main` serves repositories on `main` (callers use `@main` and `toolkit_ref: main`).
+- Release lines get matching `release-*` branches when first needed (for example
+  `release-2.1`); callers on that product branch switch both the reusable
+  workflow ref and `toolkit_ref` to `release-2.1`. Fixes can be cherry-picked
+  from `main` to the release branch as needed.
+
+Keep the two refs aligned so the workflow logic and scripts come from the same
+toolkit revision per product branch.

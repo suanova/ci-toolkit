@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'release-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run repo agent script tests
+        run: python3 -m unittest discover -s scripts/tests
+      - name: Validate reusable workflow syntax
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash
+          ./actionlint -ignore 'unexpected key "queue"' .github/workflows/repo-agent.yaml

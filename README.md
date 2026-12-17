@@ -6,14 +6,6 @@ Shared CI/CD assets for suanova repositories.
 
 - `.github/workflows/repo-agent.yaml` -- reusable comment-driven agent/cherry-pick workflow.
 - `scripts/repo_agent/` -- implementation used by the reusable workflow (plus tests in `scripts/tests/`).
-- `VERSION_LINE` -- single source of truth for the current CubeStack release line.
-
-## VERSION_LINE
-
-`VERSION_LINE` is maintained here instead of in each repository. Values are
-branch-scoped: `main` holds the current line (for example `2.2`), and each
-maintenance line has a matching branch here (for example `release-2.1`).
-Repository workflows read the file from the branch matching their line.
 
 ## Using the repo-agent workflow
 

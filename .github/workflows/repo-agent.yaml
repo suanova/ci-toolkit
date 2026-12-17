@@ -84,7 +84,8 @@ jobs:
     name: Cherry-pick to ${{ needs.prepare.outputs.targets }}
     needs: prepare
     if: needs.prepare.outputs.command == 'cherrypick'
-    permissions: {}   # writes only through the App token
+    permissions:
+      contents: read   # checkout the public toolkit; writes go through the App token
     runs-on: ${{ inputs.runner_labels }}
     timeout-minutes: 55
     steps:
@@ -222,6 +223,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.command == 'task'
     permissions:
+      contents: read        # checkout the public toolkit
       issues: write         # GITHUB_TOKEN posts comments (the App has no issues permission)
       pull-requests: write  # PR conversation comments
       checks: read          # expose CI check results to the agent

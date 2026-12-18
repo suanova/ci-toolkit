@@ -80,6 +80,37 @@ def shas_from_action_comment(api: GitHub, pr_number: int, run_url_value: str) ->
     return []
 
 
+def mark_action_comment_in_progress(
+    api: GitHub, pr_number: int, run_url_value: str, targets: list[str]
+) -> None:
+    """Replace the backport-action conflict failure comment with a resolving notice."""
+    if not run_url_value:
+        return
+    try:
+        comments = api.list_issue_comments(pr_number)
+    except Exception as exc:  # noqa: BLE001
+        print(f"could not list comments to update action failure: {redact_secrets(str(exc))}", file=sys.stderr)
+        return
+    label = ", ".join(f"`{target}`" for target in targets)
+    body = (
+        f"Cherry-pick to {label} encountered conflicts; attempting automatic resolution "
+        "with the repository agent..."
+    )
+    for comment in comments:
+        if (comment.get("user") or {}).get("login") != "suanova-bot[bot]":
+            continue
+        text = comment.get("body") or ""
+        if run_url_value not in text or "Backport-action" not in text or "unable to cherry-pick" not in text:
+            continue
+        comment_id = comment.get("id")
+        if not isinstance(comment_id, int):
+            continue
+        try:
+            api.update_comment(comment_id, body)
+        except Exception as exc:  # noqa: BLE001
+            print(f"could not update action failure comment: {redact_secrets(str(exc))}", file=sys.stderr)
+
+
 def _skip_or_abort(wt: str) -> bool:
     if not in_progress_operation(wt):
         return False
@@ -504,6 +535,8 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             pass
         return 1
+
+    mark_action_comment_in_progress(api, pr_number, run_url_value, targets)
 
     deadline = job_deadline(3000)
     for target in targets:

@@ -17,6 +17,7 @@ from .gitutil import (
     allowed_lines_for_files,
     branch_exists_remote,
     changed_files,
+    collect_deleted_paths,
     delete_remote_branch,
     diff_has_conflict_markers,
     fetch_refs,
@@ -37,6 +38,7 @@ from .gitutil import (
     scan_secrets,
     snapshot_git_pointer,
     split_z,
+    stage_agent_deletions,
     validate_branch_name,
     worktree_add,
     worktree_remove,
@@ -84,6 +86,15 @@ def _declared_paths(wt: str, result: dict) -> set[str]:
 
 def _stage_agent_changes(wt: str, result: dict) -> None:
     declared = _declared_paths(wt, result)
+    deleted, del_err = collect_deleted_paths(wt, result)
+    if del_err:
+        raise TaskError(del_err)
+    overlap = declared & set(deleted)
+    if overlap:
+        raise TaskError(
+            "paths listed in both resolved_files and deleted_files: " + ", ".join(sorted(overlap)[:20])
+        )
+    stage_agent_deletions(wt, deleted)
     git(wt, "add", "-u", check=True)
     for path in sorted(declared):
         git(wt, "--literal-pathspecs", "add", "--", path)

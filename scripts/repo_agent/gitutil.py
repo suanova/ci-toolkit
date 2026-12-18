@@ -938,6 +938,44 @@ def is_ignored(wt: str, path: str) -> bool:
     return proc.returncode == 0
 
 
+def collect_deleted_paths(wt: str, result: dict) -> tuple[list[str], str]:
+    paths: list[str] = []
+    for raw in result.get("deleted_files") or []:
+        rel = str(raw).strip()
+        if not rel:
+            continue
+        norm = os.path.normpath(rel)
+        if os.path.isabs(rel) or norm in (".", "..") or norm.startswith(".." + os.sep):
+            return [], f"deleted_files path escapes repository: {rel}"
+        if norm == ".git" or norm.startswith(".git" + os.sep):
+            return [], f"deleted_files must not include git metadata: {rel}"
+        full = os.path.join(wt, norm)
+        if not os.path.lexists(full):
+            return [], f"deleted_files lists missing path: {rel}"
+        if os.path.isdir(full) and not os.path.islink(full):
+            tracked_dir = git(wt, "--literal-pathspecs", "ls-files", "-z", "--", norm)
+            expanded = split_z(tracked_dir.stdout)
+            if not expanded:
+                return [], f"deleted_files lists directory with no tracked files: {rel}"
+            for item in expanded:
+                if item not in paths:
+                    paths.append(item)
+            continue
+        if is_ignored(wt, norm):
+            return [], f"deleted_files lists gitignored path: {rel}"
+        tracked = git(wt, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", norm, check=False)
+        if tracked.returncode != 0:
+            return [], f"deleted_files lists untracked path: {rel}"
+        if norm not in paths:
+            paths.append(norm)
+    return paths, ""
+
+
+def stage_agent_deletions(wt: str, paths: list[str]) -> None:
+    for norm in sorted(paths):
+        git(wt, "--literal-pathspecs", "rm", "-f", "--", norm)
+
+
 def changed_files(wt: str, base_ref: str) -> list[str]:
     proc = git(wt, "diff", "--name-only", "--no-renames", "-z", f"{base_ref}...HEAD")
     return split_z(proc.stdout)

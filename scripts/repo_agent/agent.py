@@ -26,6 +26,7 @@ RESULT_SCHEMA = {
         "target_branch": {"type": "string"},
         "clarification": {"type": "string"},
         "resolved_files": {"type": "array", "items": {"type": "string"}},
+        "deleted_files": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["status", "summary"],
 }
@@ -130,6 +131,11 @@ def validate_result(result: dict) -> dict:
         not isinstance(resolved, list) or not all(isinstance(path, str) for path in resolved)
     ):
         raise AgentError("agent result field 'resolved_files' must be a list of strings")
+    deleted = result.get("deleted_files")
+    if deleted is not None and (
+        not isinstance(deleted, list) or not all(isinstance(path, str) for path in deleted)
+    ):
+        raise AgentError("agent result field 'deleted_files' must be a list of strings")
     return result
 
 

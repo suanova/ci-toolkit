@@ -290,15 +290,16 @@ def main() -> int:
     try:
         permission = api.get_permission(actor)
     except GitHubError as exc:
-        message = (
-            f"Command failed: could not verify permissions for `{actor}` due to a GitHub API error "
-            f"({exc}). Please retry."
-        )
+        transient = exc.status == 0 or exc.status == 429 or exc.status >= 500
+        message = f"Command failed: could not verify permissions for `{actor}` ({exc.message})."
+        if transient:
+            message += " Please retry."
         print(message, file=sys.stderr)
-        try:
-            api.post_comment(number, message)
-        except GitHubError:
-            pass
+        if transient:
+            try:
+                api.post_comment(number, message)
+            except GitHubError as post_exc:
+                print(f"could not post permission failure comment: {post_exc}", file=sys.stderr)
         return 1
     if permission not in ("admin", "maintain", "write"):
         return 0

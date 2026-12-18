@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -40,16 +41,21 @@ class GitHub:
                     return None
                 return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", "replace")
             try:
-                msg = json.loads(raw).get("message", raw)
+                raw = exc.read().decode("utf-8", "replace")
+            except (http.client.HTTPException, OSError):
+                raw = ""
+            try:
+                msg = json.loads(raw).get("message", raw) if raw else str(exc)
             except Exception:
-                msg = raw
+                msg = raw or str(exc)
             if quiet_404 and exc.code == 404:
                 return None
             raise GitHubError(exc.code, str(msg)) from exc
         except urllib.error.URLError as exc:
             raise GitHubError(0, str(exc.reason)) from exc
+        except (http.client.HTTPException, OSError) as exc:
+            raise GitHubError(0, str(exc)) from exc
 
     def _paginate(self, path: str, per_page: int = 100, max_pages: int | None = 20):
         items = []

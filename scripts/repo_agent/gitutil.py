@@ -953,7 +953,14 @@ def collect_deleted_paths(wt: str, result: dict) -> tuple[list[str], str]:
         if not os.path.lexists(full):
             return [], f"deleted_files lists missing path: {rel}"
         if os.path.isdir(full) and not os.path.islink(full):
-            return [], f"deleted_files must list files, not directories: {rel}"
+            tracked_dir = git(wt, "--literal-pathspecs", "ls-files", "-z", "--", norm)
+            expanded = split_z(tracked_dir.stdout)
+            if not expanded:
+                return [], f"deleted_files lists directory with no tracked files: {rel}"
+            for item in expanded:
+                if item not in paths:
+                    paths.append(item)
+            continue
         if is_ignored(wt, norm):
             return [], f"deleted_files lists gitignored path: {rel}"
         tracked = git(wt, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", norm, check=False)

@@ -44,9 +44,15 @@ class TaskStagingTests(unittest.TestCase):
         self.assertIn("D\tremove.txt", status)
         self.assertIn("M\tkeep.txt", status)
 
-    def test_deleted_files_rejects_directory(self):
+    def test_deleted_files_expands_directory(self):
+        _stage_agent_changes(self.repo, {"deleted_files": ["dir"]})
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "dir", "inner.txt")))
+        self.assertIn("D\tdir/inner.txt", self.staged_names())
+
+    def test_deleted_files_rejects_directory_without_tracked_files(self):
+        os.makedirs(os.path.join(self.repo, "scratch"))
         with self.assertRaises(TaskError):
-            _stage_agent_changes(self.repo, {"deleted_files": ["dir"]})
+            _stage_agent_changes(self.repo, {"deleted_files": ["scratch"]})
 
     def test_deleted_files_rejects_missing_path(self):
         with self.assertRaises(TaskError):

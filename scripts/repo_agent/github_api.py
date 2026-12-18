@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -50,6 +51,8 @@ class GitHub:
             raise GitHubError(exc.code, str(msg)) from exc
         except urllib.error.URLError as exc:
             raise GitHubError(0, str(exc.reason)) from exc
+        except (http.client.HTTPException, OSError) as exc:
+            raise GitHubError(0, str(exc)) from exc
 
     def _paginate(self, path: str, per_page: int = 100, max_pages: int | None = 20):
         items = []

@@ -290,8 +290,16 @@ def main() -> int:
     try:
         permission = api.get_permission(actor)
     except GitHubError as exc:
-        print(f"permission lookup failed for {actor}: {exc}", file=sys.stderr)
-        return 0
+        message = (
+            f"Command failed: could not verify permissions for `{actor}` due to a GitHub API error "
+            f"({exc}). Please retry."
+        )
+        print(message, file=sys.stderr)
+        try:
+            api.post_comment(number, message)
+        except GitHubError:
+            pass
+        return 1
     if permission not in ("admin", "maintain", "write"):
         return 0
     if parse_error is not None:

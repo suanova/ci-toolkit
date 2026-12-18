@@ -223,6 +223,25 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(self.outputs(), {})
         self.assertEqual(gh.comments, [])
 
+    def test_permission_lookup_network_error_comments_and_fails(self):
+        self.write_event("/cherrypick release-2.0")
+        gh = FakeGitHub(pull={"merged_at": "x", "base": {"ref": "main"}})
+        gh.get_permission = mock.Mock(side_effect=GitHubError(0, "connection reset"))
+        self.assertEqual(self.run_prepare(gh), 1)
+        self.assertEqual(self.outputs(), {})
+        self.assertTrue(gh.comments)
+        self.assertIn("could not verify permissions", gh.comments[0])
+
+    def test_github_request_wraps_remote_disconnect(self):
+        import http.client
+
+        api = GitHub("token", "owner/repo")
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=http.client.RemoteDisconnected("closed")
+        ):
+            with self.assertRaises(GitHubError):
+                api.request("GET", "/repos/owner/repo")
+
     def test_task_without_llm_rejected(self):
         self.write_event("@suanova-bot why?", is_pr=False)
         gh = FakeGitHub()

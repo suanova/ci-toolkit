@@ -74,6 +74,12 @@ printf '{{"type":"result","is_error":false,"structured_output":{{"status":"succe
             validate_result({"status": "success", "summary": "x", "action": "cherry-pick"})
         with self.assertRaises(AgentError):
             validate_result({"status": "success", "summary": "x", "resolved_files": "a.go"})
+        self.assertEqual(
+            validate_result({"status": "success", "summary": "x", "deleted_files": ["a.go"]})["deleted_files"],
+            ["a.go"],
+        )
+        with self.assertRaises(AgentError):
+            validate_result({"status": "success", "summary": "x", "deleted_files": "a.go"})
 
 
 if __name__ == "__main__":

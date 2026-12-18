@@ -18,6 +18,7 @@ from .gitutil import (
     branch_exists_remote,
     changed_files,
     cherry_pick_refs_in_commits,
+    collect_deleted_paths,
     commit_subject,
     delete_remote_branch,
     diff_has_conflict_markers,
@@ -42,6 +43,7 @@ from .gitutil import (
     scan_secrets,
     snapshot_git_pointer,
     split_z,
+    stage_agent_deletions,
     staged_file_has_conflict_markers,
     unmerged_files,
     worktree_add,
@@ -311,6 +313,17 @@ def _attempt(
                     if is_ignored(wt, norm):
                         return False, f"resolved_files lists gitignored path: {rel}", "", "", []
                     declared.add(norm)
+            deleted, del_err = collect_deleted_paths(wt, result)
+            if del_err:
+                return False, del_err, "", "", []
+            overlap = declared & set(deleted)
+            if overlap:
+                return (
+                    False,
+                    "paths listed in both resolved_files and deleted_files: " + ", ".join(sorted(overlap)[:20]),
+                    "", "", [],
+                )
+            stage_agent_deletions(wt, deleted)
             staged_new = split_z(
                 git(
                     wt, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A"

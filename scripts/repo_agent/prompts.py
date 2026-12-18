@@ -27,6 +27,8 @@ Final response requirements:
 - For "success" with a cherry-pick request, set action="cherrypick" and target_branch.
 - In resolved_files, list repo-relative paths for files you created (and files modified during conflict
   resolution). Do not create or list files matched by .gitignore, and do not create temporary/scratch files.
+- In deleted_files, list repo-relative paths of existing tracked files that should be removed. Do not
+  neutralize files with build tags or comments; use deleted_files instead.
 """
 
 
@@ -74,8 +76,9 @@ Your job:
 3. Remove all conflict markers. Do not leave partial or placeholder code.
 4. You have file read/edit/search tools only (no shell, git, or network commands). The orchestrator
    stages and commits the resolution.
-5. List every file you created or modified (repo-relative paths) in resolved_files. Do not create
-   temporary/scratch files or files matched by .gitignore, and do not list ignored paths.
+5. List every file you created or modified (repo-relative paths) in resolved_files. If a file should be
+   removed, list it in deleted_files instead of leaving conflict markers. Do not create temporary/scratch
+   files or files matched by .gitignore, and do not list ignored paths.
 
 {SAFETY_RULES}
 {RESULT_RULES}"""
@@ -131,7 +134,8 @@ How to act:
 - For a general code request (for example "finish the follow-up described in the PR description"):
   make the changes in the working tree (leave them uncommitted; the orchestrator commits them).
   Set action="task", pr_title and pr_body describing the result. List created or renamed files
-  (repo-relative paths) in resolved_files.
+  (repo-relative paths) in resolved_files and existing tracked files to remove in deleted_files. Do not
+  neutralize files with build tags or comments; use deleted_files instead.
 - For a cherry-pick request ("cherry-pick this PR to branch X"):
   * Only valid for a merged PR whose base is main or a release-* branch; otherwise return status="failed" explaining why.
   * The target may be main or another existing branch, but not the PR's base or head branch.

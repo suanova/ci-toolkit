@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from repo_agent import gitutil
-from repo_agent.resolve import _attempt
+from repo_agent.resolve import _attempt, mark_action_comment_in_progress
 
 
 class ResolveFlowTests(unittest.TestCase):
@@ -100,6 +100,40 @@ print(json.dumps({{"type": "result", "structured_output": {{"status": "success",
         self.assertFalse(ok)
         self.assertIn("not configured", reason)
         self.assertEqual(wt, "")
+
+
+class ResolveCommentTests(unittest.TestCase):
+    def test_mark_action_failure_comment_in_progress(self):
+        class FakeApi:
+            def __init__(self):
+                self.comments = [
+                    {
+                        "id": 11,
+                        "user": {"login": "suanova-bot[bot]"},
+                        "body": "Backport-action failed... unable to cherry-pick ... run-1",
+                    },
+                    {
+                        "id": 12,
+                        "user": {"login": "someone"},
+                        "body": "Backport-action unable to cherry-pick run-1",
+                    },
+                ]
+                self.updated = []
+
+            def list_issue_comments(self, number):
+                return self.comments
+
+            def update_comment(self, comment_id, body):
+                self.updated.append((comment_id, body))
+
+        api = FakeApi()
+        mark_action_comment_in_progress(api, 7, "run-1", ["release-2.1"])
+        self.assertEqual(len(api.updated), 1)
+        comment_id, body = api.updated[0]
+        self.assertEqual(comment_id, 11)
+        self.assertIn("`release-2.1`", body)
+        self.assertIn("encountered conflicts", body)
+        self.assertIn("attempting automatic resolution", body)
 
 
 if __name__ == "__main__":

@@ -128,7 +128,10 @@ def evaluate_gate(
         current_labels = label_names(doc)
         if LGTM_LABEL not in current_labels or APPROVED_LABEL not in current_labels:
             return "missing-labels"
-        if any(name and name.startswith("do-not-merge/") for name in current_labels):
+        if any(
+            name == "do-not-merge" or name.startswith("do-not-merge/")
+            for name in current_labels
+        ):
             return "do-not-merge"
         return ""
 

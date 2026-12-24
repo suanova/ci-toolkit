@@ -76,7 +76,7 @@ def parse_owners(text: str) -> Owners:
             raise OwnersParseError(f"line {lineno}: tabs are not supported")
         stripped = line.strip()
         indented = line[:1].isspace()
-        if stripped.startswith("-"):
+        if stripped == "-" or stripped.startswith("- "):
             if current is None:
                 raise OwnersParseError(f"line {lineno}: unexpected list item")
             item = stripped[1:].strip()

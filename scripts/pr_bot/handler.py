@@ -61,13 +61,17 @@ def post_once(
     return True
 
 
-def _head_tree_sha(api, pr: dict) -> str:
+def _commit_tree_sha(api, ref: str) -> str:
     sha = (
-        ((api.get_commit(pr["head"]["sha"]) or {}).get("commit") or {})
+        ((api.get_commit(ref) or {}).get("commit") or {})
         .get("tree", {})
         .get("sha")
     )
     return (sha or "").lower()
+
+
+def _head_tree_sha(api, pr: dict) -> str:
+    return _commit_tree_sha(api, pr["head"]["sha"])
 
 
 def _changed_files_owners(api, pr: dict):
@@ -85,6 +89,20 @@ def _changed_files_owners(api, pr: dict):
     base_ref = (pr.get("base") or {}).get("ref") or "main"
     owners_by_file = owners_for_files(api, base_ref, paths)
     return paths, owners_by_file, union_owners(owners_by_file)
+
+
+def approval_coverage_ok(api, pr: dict) -> bool:
+    _, owners_by_file, _ = _changed_files_owners(api, pr)
+    number = pr["number"]
+    author = ((pr.get("user") or {}).get("login") or "").lower()
+    result = compute_approvals(
+        {path: owners.approvers for path, owners in owners_by_file.items()},
+        api.list_issue_comments_all(number),
+        api.list_review_comments_all(number),
+        api.list_reviews_all(number),
+        author,
+    )
+    return result.approved
 
 
 def recompute_approved(api, pr: dict, owners_by_file) -> bool:
@@ -112,6 +130,7 @@ def recompute_approved(api, pr: dict, owners_by_file) -> bool:
 def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN) -> None:
     comment = event.get("comment") or {}
     user = comment.get("user") or {}
+    commit_id = (comment.get("commit_id") or "").strip()
     if is_bot(user):
         return
     issue = event.get("issue") or {}
@@ -138,13 +157,11 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
     if needs_owners:
         try:
             _, owners_by_file, all_owners = _changed_files_owners(api, pr)
-        except (OwnersParseError, TruncatedPullFilesError) as exc:
+        except (OwnersParseError, TruncatedPullFilesError, GitHubError) as exc:
             owners_error = exc
             if APPROVED_LABEL in labels:
                 api.remove_label(number, APPROVED_LABEL)
                 labels.discard(APPROVED_LABEL)
-        except GitHubError as exc:
-            owners_error = exc
     need_recompute = False
 
     for cmd in commands:
@@ -163,6 +180,12 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
                 tree_sha = _head_tree_sha(api, pr)
                 if not tree_sha:
                     api.post_comment(number, f"@{actor} could not read the PR head tree SHA; `lgtm` not added.")
+                    continue
+                if commit_id and _commit_tree_sha(api, commit_id) != tree_sha:
+                    api.post_comment(
+                        number,
+                        f"@{actor} this review was submitted for an older commit; please `/lgtm` on the current head.",
+                    )
                     continue
                 _ensure_label(api, LGTM_LABEL)
                 api.add_labels(number, [LGTM_LABEL])
@@ -248,19 +271,21 @@ def handle_sync(
                 api,
                 {
                     "issue": {"number": number, "pull_request": {}},
-                    "comment": {"user": source.get("user") or {}, "body": body},
+                    "comment": {
+                        "user": source.get("user") or {},
+                        "body": body,
+                        "commit_id": source.get("commit_id") or "",
+                    },
                 },
                 trusted_bot_login,
             )
 
     try:
         _, owners_by_file, _ = _changed_files_owners(api, pr)
-    except (OwnersParseError, TruncatedPullFilesError):
+    except (OwnersParseError, TruncatedPullFilesError, GitHubError):
         if APPROVED_LABEL in labels:
             api.remove_label(number, APPROVED_LABEL)
             labels.discard(APPROVED_LABEL)
-        return
-    except GitHubError:
         return
     recompute_approved(api, pr, owners_by_file)
 
@@ -311,7 +336,7 @@ def _validate_lgtm(
             and not is_bot(a)
             and (a.get("login") or "").lower() != author
         ]
-        if assignees and action == "synchronize":
+        if assignees:
             try:
                 api.request_reviewers(number, assignees)
             except GitHubError:

@@ -8,7 +8,7 @@ import time
 from repo_agent.github_api import GitHubError
 
 from .approvals import marker_tree_sha
-from .handler import APPROVED_LABEL, LGTM_LABEL, label_names, post_once
+from .handler import APPROVED_LABEL, LGTM_LABEL, approval_coverage_ok, label_names, post_once
 
 ALLOWED_CONCLUSIONS = {"success", "neutral", "skipped"}
 MERGEABLE_RETRIES = 3
@@ -20,17 +20,27 @@ def _own_names(names) -> set[str]:
     return {str(n).strip().lower() for n in (names or []) if str(n).strip()}
 
 
-def _is_own_check(run: dict, current_run_id: str, own_names: set[str]) -> bool:
+def _is_own_check(
+    run: dict,
+    current_run_id: str,
+    own_names: set[str],
+    current_workflow_id: str = "",
+    workflow_lookup=None,
+) -> bool:
     if current_run_id and f"/actions/runs/{current_run_id}/" in (run.get("details_url") or ""):
         return True
     slug = (run.get("app") or {}).get("slug")
     if slug and slug != "github-actions":
         return False
     name = (run.get("name") or "").lower()
-    if name in own_names:
-        return True
-    # Reusable workflow check names may be prefixed with the caller job name.
-    return any(name.endswith(" / " + own) for own in own_names)
+    matches = name in own_names or any(name.endswith(" / " + own) for own in own_names)
+    if not matches:
+        return False
+    # Only exclude a same-named run when it belongs to this workflow.
+    if workflow_lookup is None or not current_workflow_id:
+        return False
+    match = _ACTION_RUN_RE.search(run.get("details_url") or "")
+    return bool(match) and workflow_lookup(match.group(1)) == current_workflow_id
 
 
 def latest_check_runs(
@@ -40,17 +50,29 @@ def latest_check_runs(
     workflow_lookup=None,
 ) -> list[dict]:
     own = _own_names(own_names) or _own_names(DEFAULT_OWN_CHECK_NAMES)
+    current_wf = (
+        workflow_lookup(current_run_id)
+        if current_run_id and workflow_lookup is not None
+        else ""
+    )
     selected: dict[tuple, dict] = {}
     for run in runs:
-        if _is_own_check(run, current_run_id, own):
+        if _is_own_check(run, current_run_id, own, current_wf, workflow_lookup):
             continue
         app = run.get("app") or {}
         name = run.get("name")
         details = run.get("details_url") or ""
         match = _ACTION_RUN_RE.search(details)
-        workflow_id = ""
-        if match and workflow_lookup is not None:
-            workflow_id = workflow_lookup(match.group(1))
+        if match:
+            # A failed lookup falls back to the run id so two unknown runs are
+            # never merged into one identity (fail closed).
+            workflow_id = (
+                workflow_lookup(match.group(1))
+                if workflow_lookup is not None
+                else ""
+            ) or f"run:{match.group(1)}"
+        else:
+            workflow_id = ""
         # Separate workflows can share app id + job name; keep them distinct
         # and dedupe only reruns of the same workflow.
         key = (app.get("id"), name, workflow_id)
@@ -156,6 +178,11 @@ def evaluate_gate(
     )
     if not tree_sha or marker is None or marker != tree_sha.lower():
         return "stale-lgtm"
+    try:
+        if not approval_coverage_ok(api, pr):
+            return "approval-unverified"
+    except GitHubError:
+        return "approval-unverified"
 
     status_doc = api.get_combined_status(head_sha)
     status_total = status_doc.get("total_count")
@@ -175,6 +202,7 @@ def evaluate_gate(
                     data = api.request("GET", f"/repos/{api.repo}/actions/runs/{run_id}") or {}
                     wf_cache[run_id] = str(data.get("workflow_id") or "")
                 except GitHubError:
+                    # Empty makes the caller key by run id (fail closed).
                     wf_cache[run_id] = ""
             return wf_cache[run_id]
 
@@ -189,6 +217,14 @@ def evaluate_gate(
                 return why
     if not status_ok:
         return status_why
+
+    fresh = api.get_pull(number)
+    reason = admission_reason(fresh)
+    if reason:
+        return reason
+    fresh_head = ((fresh.get("head") or {}).get("sha") or "").strip()
+    if fresh_head != head_sha:
+        return "head-changed"
 
     try:
         (merge_api or api).merge_pull(number, head_sha, "squash")

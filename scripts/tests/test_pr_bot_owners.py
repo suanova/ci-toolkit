@@ -84,5 +84,11 @@ class OwnersUnindentedTests(unittest.TestCase):
         self.assertEqual(owners.reviewers, {"bob"})
 
 
+class OwnersDashTests(unittest.TestCase):
+    def test_dash_without_space_rejected(self):
+        with self.assertRaises(OwnersParseError):
+            parse_owners("approvers:\n-alice\n")
+
+
 if __name__ == "__main__":
     unittest.main()

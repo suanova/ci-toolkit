@@ -241,12 +241,14 @@ class HandleSyncTests(unittest.TestCase):
 
     def test_review_sync_recomputes_approved(self):
         api = FakeHandlerAPI(make_pr(author="dave"))
+        handle_sync(api, 7, "pull_request_review", "submitted")
+        self.assertNotIn(APPROVED_LABEL, [l["name"] for l in api.pr["labels"]])
         api.reviews.append(
             {"id": 4, "user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "", "submitted_at": "2026-01-01T00:00:00Z"}
         )
         handle_sync(api, 7, "pull_request_review", "submitted")
         self.assertIn(APPROVED_LABEL, api.added_labels)
-        self.assertNotIn(APPROVED_LABEL, [l["name"] for l in make_pr(author="dave")["labels"]])
+        self.assertIn(APPROVED_LABEL, [l["name"] for l in api.pr["labels"]])
 
 
 class HandlerReviewFixTests(unittest.TestCase):
@@ -328,6 +330,41 @@ class RenameApprovalTests(unittest.TestCase):
         self.assertNotIn(APPROVED_LABEL, api.added_labels)
         fire(api, "bob", "/approve")
         self.assertIn(APPROVED_LABEL, api.added_labels)
+
+
+class ThirdReviewFixTests(unittest.TestCase):
+    def test_review_lgtm_on_older_commit_rejected(self):
+        class OldCommitAPI(FakeHandlerAPI):
+            def get_commit(self, ref):
+                if ref == "oldsha":
+                    return {"commit": {"tree": {"sha": TREE_A}}}
+                return {"commit": {"tree": {"sha": TREE_B}}}
+
+        api = OldCommitAPI(make_pr(), tree=TREE_B)
+        event = {"review": {"user": {"login": "bob", "type": "User"}, "body": "/lgtm",
+                            "state": "COMMENTED", "commit_id": "oldsha"}}
+        handle_sync(api, 7, "pull_request_review", "submitted", event=event)
+        self.assertNotIn(LGTM_LABEL, api.added_labels)
+
+    def test_tree_change_on_non_sync_event_still_requests_review(self):
+        api = FakeHandlerAPI(make_pr(labels=[LGTM_LABEL]), tree=TREE_B)
+        api.comments.append({"id": 1, "user": {"login": "github-actions[bot]", "type": "Bot"},
+                             "body": f"<!-- lgtm-tree-sha:{TREE_A} -->", "created_at": "2026-01-01T00:00:00Z"})
+        api.pr["assignees"] = [{"login": "bob", "type": "User"}]
+        handle_sync(api, 7, "issue_comment", "created")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+        self.assertEqual(api.requested_reviewers, ["bob"])
+
+    def test_owners_github_error_removes_approved(self):
+        from repo_agent.github_api import GitHubError
+
+        class FailingAPI(FakeHandlerAPI):
+            def get_contents(self, path, ref):
+                raise GitHubError(500, "boom")
+
+        api = FailingAPI(make_pr(labels=[APPROVED_LABEL]))
+        handle_sync(api, 7, "pull_request_target", "labeled")
+        self.assertIn(APPROVED_LABEL, api.removed_labels)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ def pr_doc(labels=("lgtm", "approved"), mergeable=True, state="open", draft=Fals
         "number": 7,
         "state": state,
         "draft": draft,
+        "user": {"login": "dave", "type": "User"},
+        "base": {"ref": "main"},
         "mergeable": mergeable,
         "mergeable_state": "behind" if behind else ("clean" if mergeable else "dirty"),
         "head": {"sha": "headsha"},
@@ -49,8 +51,33 @@ class FakeAPI:
         self.merged = []
         self.get_pull_calls = 0
 
+    def request(self, method, path, body=None, quiet_404=False):
+        return {"workflow_id": "wf-1"}
+
     def get_commit(self, ref):
         return {"commit": {"tree": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
+
+    def get_contents(self, path, ref):
+        if path == "OWNERS":
+            return "approvers:\n  - alice\nreviewers:\n  - bob\n"
+        return None
+
+    def list_pull_files_all(self, number):
+        return [{"filename": "a.txt"}]
+
+    def list_review_comments_all(self, number):
+        return []
+
+    def list_reviews_all(self, number):
+        return [
+            {
+                "id": 1,
+                "user": {"login": "alice", "type": "User"},
+                "state": "APPROVED",
+                "body": "",
+                "submitted_at": "2026-01-01T00:00:00Z",
+            }
+        ]
 
     def get_pull(self, number):
         self.get_pull_calls += 1
@@ -79,23 +106,33 @@ class FakeAPI:
 
 class GateTests(unittest.TestCase):
     def test_excludes_own_check_runs_by_run_id_and_name(self):
+        lookup = lambda rid: "wf-own" if rid in ("999", "777") else "wf-other"
         runs = [
             run(1, "ci", details="https://github.com/o/r/actions/runs/999/job/1"),
-            run(2, "pr-bot", status="in_progress", conclusion=None),
+            run(2, "pr-bot", status="in_progress", conclusion=None,
+                details="https://github.com/o/r/actions/runs/777/job/1"),
             run(3, "lint", conclusion="success"),
         ]
-        latest = latest_check_runs(runs, current_run_id="999", own_names=["pr-bot"])
+        latest = latest_check_runs(
+            runs, current_run_id="999", own_names=["pr-bot"], workflow_lookup=lookup
+        )
         self.assertEqual([r["name"] for r in latest], ["lint"])
-        ok, why = checks_ok(runs, current_run_id="999", own_names=["pr-bot"])
+        ok, why = checks_ok(
+            runs, current_run_id="999", own_names=["pr-bot"], workflow_lookup=lookup
+        )
         self.assertTrue(ok, why)
 
     def test_excludes_default_and_prefixed_own_checks(self):
+        lookup = lambda rid: "wf-own" if rid in ("999", "777", "778") else "wf-other"
         runs = [
-            run(1, "Resolve PR", status="in_progress", conclusion=None),
-            run(2, "pr-bot / Evaluate PR", status="queued", conclusion=None),
-            run(3, "ci", conclusion="success"),
+            run(1, "Resolve PR", status="in_progress", conclusion=None,
+                details="https://github.com/o/r/actions/runs/777/job/1"),
+            run(2, "pr-bot / Evaluate PR", status="queued", conclusion=None,
+                details="https://github.com/o/r/actions/runs/778/job/1"),
+            run(3, "ci", conclusion="success",
+                details="https://github.com/o/r/actions/runs/888/job/1"),
         ]
-        ok, why = checks_ok(runs, current_run_id="999")
+        ok, why = checks_ok(runs, current_run_id="999", workflow_lookup=lookup)
         self.assertTrue(ok, why)
 
     def test_latest_dedupes_failed_then_passed(self):
@@ -134,7 +171,7 @@ class GateTests(unittest.TestCase):
             checks=[run(1, "ci")],
         )
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "merged")
-        self.assertEqual(api.get_pull_calls, 3)
+        self.assertEqual(api.get_pull_calls, 4)
         api = FakeAPI([pr_doc(mergeable=None)] * 5, checks=[run(1, "ci")])
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "mergeable-unknown")
         self.assertEqual(api.merged, [])
@@ -231,6 +268,36 @@ class GateAdmissionRecheckTests(unittest.TestCase):
         external = run(2, "Resolve PR", conclusion="failure", app_id=2)
         external["app"]["slug"] = "external-app"
         self.assertEqual(len(latest_check_runs([external])), 1)
+
+
+class GateFinalChecksTests(unittest.TestCase):
+    def test_hold_added_before_merge_blocks(self):
+        held = pr_doc(labels=("lgtm", "approved", "do-not-merge/hold"))
+        api = FakeAPI([pr_doc(), held], checks=[run(1, "ci")])
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "do-not-merge")
+        self.assertEqual(api.merged, [])
+
+    def test_head_change_before_merge_blocks(self):
+        moved = pr_doc()
+        moved["head"] = {"sha": "newhead"}
+        api = FakeAPI([pr_doc(), moved], checks=[run(1, "ci")])
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "head-changed")
+        self.assertEqual(api.merged, [])
+
+    def test_approval_unverified_blocks(self):
+        api = FakeAPI([pr_doc()], checks=[run(1, "ci")])
+        api.list_reviews_all = lambda n: []
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "approval-unverified")
+
+    def test_failed_workflow_lookup_does_not_collapse_runs(self):
+        runs = [
+            run(10, "test", conclusion="failure",
+                details="https://github.com/o/r/actions/runs/100/job/1"),
+            run(11, "test", conclusion="success",
+                details="https://github.com/o/r/actions/runs/200/job/1"),
+        ]
+        latest = latest_check_runs(runs, workflow_lookup=lambda rid: "")
+        self.assertEqual(len(latest), 2)
 
 
 if __name__ == "__main__":

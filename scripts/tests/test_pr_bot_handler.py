@@ -306,5 +306,28 @@ class SecondReviewFixTests(unittest.TestCase):
         self.assertNotIn(WIP_LABEL, api.added_labels)
 
 
+class RenameApprovalTests(unittest.TestCase):
+    def test_rename_requires_approval_from_both_paths_owners(self):
+        class RenameAPI(FakeHandlerAPI):
+            def __init__(self, pr):
+                super().__init__(pr)
+                self.files = [{"filename": "docs/policy.yaml", "previous_filename": "security/policy.yaml"}]
+
+            def list_pull_files_all(self, number):
+                return self.files
+
+            def get_contents(self, path, ref):
+                return {
+                    "security/OWNERS": "approvers:\n  - alice\n",
+                    "docs/OWNERS": "approvers:\n  - bob\n",
+                }.get(path)
+
+        api = RenameAPI(make_pr(author="dave"))
+        fire(api, "alice", "/approve")
+        self.assertNotIn(APPROVED_LABEL, api.added_labels)
+        fire(api, "bob", "/approve")
+        self.assertIn(APPROVED_LABEL, api.added_labels)
+
+
 if __name__ == "__main__":
     unittest.main()

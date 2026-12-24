@@ -72,25 +72,19 @@ def _head_tree_sha(api, pr: dict) -> str:
 
 def _changed_files_owners(api, pr: dict):
     files = api.list_pull_files_all(pr["number"])
-    names = [f.get("filename") for f in files if f.get("filename")]
-    lookup = set(names)
-    for f in files:
-        if f.get("previous_filename"):
-            lookup.add(f["previous_filename"])
+    # A rename touches both paths; keep them as separate keys so approval is
+    # required from the owners of each (AND, not union/OR).
+    paths = sorted(
+        {
+            path
+            for f in files
+            for path in (f.get("filename"), f.get("previous_filename"))
+            if path
+        }
+    )
     base_ref = (pr.get("base") or {}).get("ref") or "main"
-    per_path = owners_for_files(api, base_ref, sorted(lookup))
-    owners_by_file = {}
-    for f in files:
-        name = f.get("filename")
-        if not name:
-            continue
-        merged = per_path.get(name)
-        previous = f.get("previous_filename")
-        if previous and per_path.get(previous) is not None:
-            merged = per_path[previous] if merged is None else merged.union(per_path[previous])
-        if merged is not None:
-            owners_by_file[name] = merged
-    return names, owners_by_file, union_owners(owners_by_file)
+    owners_by_file = owners_for_files(api, base_ref, paths)
+    return paths, owners_by_file, union_owners(owners_by_file)
 
 
 def recompute_approved(api, pr: dict, owners_by_file) -> bool:

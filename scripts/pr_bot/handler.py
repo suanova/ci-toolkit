@@ -10,7 +10,9 @@ from .approvals import (
     DEFAULT_BOT_LOGIN,
     compute_approvals,
     is_bot,
+    marker_comment_body,
     marker_tree_sha,
+    marker_value,
 )
 from .commands import parse_commands
 from .github_api import TruncatedPullFilesError
@@ -72,6 +74,28 @@ def _commit_tree_sha(api, ref: str) -> str:
 
 def _head_tree_sha(api, pr: dict) -> str:
     return _commit_tree_sha(api, pr["head"]["sha"])
+
+
+def _clear_lgtm_markers(api, number: int, trusted_bot_login: str) -> None:
+    trusted = trusted_bot_login.lower()
+    failed = False
+    for comment in api.list_issue_comments_all(number):
+        user = comment.get("user") or {}
+        if not is_bot(user) or (user.get("login") or "").lower() != trusted:
+            continue
+        if marker_value(comment.get("body") or "") is None:
+            continue
+        comment_id = int(comment.get("id") or 0)
+        if not comment_id:
+            continue
+        try:
+            api.delete_comment(comment_id)
+        except GitHubError:
+            failed = True
+    if failed:
+        # Deleting the marker failed; post the legacy cleared sentinel so the
+        # stale marker cannot be reused, and never abort the caller.
+        api.post_comment(number, "<!-- lgtm-tree-sha:cleared -->")
 
 
 def _changed_files_owners(api, pr: dict):
@@ -193,7 +217,7 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
                     api.add_assignees(number, [actor])
                 except GitHubError:
                     pass
-                api.post_comment(number, f"<!-- lgtm-tree-sha:{tree_sha} -->")
+                api.post_comment(number, marker_comment_body(tree_sha))
                 labels.add(LGTM_LABEL)
         elif cmd.name == "lgtm-cancel":
             if owners_error is not None:
@@ -202,9 +226,9 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
             if actor == author or actor in all_owners.lgtm_capable:
                 api.remove_label(number, LGTM_LABEL)
                 labels.discard(LGTM_LABEL)
-                # Clear the tree marker so a manual UI re-add on the same
+                # Delete the tree marker so a manual UI re-add on the same
                 # commit cannot reuse the stale marker.
-                api.post_comment(number, "<!-- lgtm-tree-sha:cleared -->")
+                _clear_lgtm_markers(api, number, trusted_bot_login)
         elif cmd.name in ("approve", "approve-cancel"):
             if owners_error is not None:
                 api.post_comment(number, f"@{actor} could not load OWNERS: {owners_error}")
@@ -316,6 +340,7 @@ def _validate_lgtm(
     if marker is None:
         api.remove_label(number, LGTM_LABEL)
         labels.discard(LGTM_LABEL)
+        _clear_lgtm_markers(api, number, trusted_bot_login)
         post_once(
             api,
             number,
@@ -326,7 +351,7 @@ def _validate_lgtm(
     elif marker != tree_sha:
         api.remove_label(number, LGTM_LABEL)
         labels.discard(LGTM_LABEL)
-        api.post_comment(number, "<!-- lgtm-tree-sha:cleared -->")
+        _clear_lgtm_markers(api, number, trusted_bot_login)
         api.post_comment(number, "New changes are detected. LGTM label has been removed.")
         author = ((pr.get("user") or {}).get("login") or "").lower()
         assignees = [

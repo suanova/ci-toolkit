@@ -36,6 +36,13 @@ class PRBotGitHub(GitHub):
             f"/repos/{self.repo}/issues/{number}/comments", per_page=100, max_pages=None
         )
 
+    def delete_comment(self, comment_id: int) -> None:
+        self.request(
+            "DELETE",
+            f"/repos/{self.repo}/issues/comments/{comment_id}",
+            quiet_404=True,
+        )
+
     def list_review_comments_all(self, number: int):
         return self._paginate(
             f"/repos/{self.repo}/pulls/{number}/comments", per_page=100, max_pages=None

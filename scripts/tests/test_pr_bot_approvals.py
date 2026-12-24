@@ -123,5 +123,14 @@ class ApprovalTests(unittest.TestCase):
         self.assertTrue(res.approved)
 
 
+class MarkerExactnessTests(unittest.TestCase):
+    def test_marker_embedded_in_report_is_ignored(self):
+        sha = "a" * 40
+        comments = [
+            c(1, "github-actions[bot]", f"report\n<!-- lgtm-tree-sha:{sha} -->\nmore", typ="Bot")
+        ]
+        self.assertIsNone(marker_tree_sha(comments))
+
+
 if __name__ == "__main__":
     unittest.main()

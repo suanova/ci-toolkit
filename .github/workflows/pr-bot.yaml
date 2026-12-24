@@ -89,6 +89,7 @@ jobs:
       pull-requests: write
       checks: read
       statuses: read
+      actions: read
     runs-on: ${{ inputs.runner_labels }}
     timeout-minutes: 15
     concurrency:
@@ -141,10 +142,6 @@ jobs:
         run: python3 .ci-toolkit/scripts/pr_bot.py handle-comment
 
       - name: Sync PR state
-        if: >
-          github.event_name == 'pull_request_target' ||
-          github.event_name == 'pull_request_review' ||
-          github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}

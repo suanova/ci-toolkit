@@ -36,6 +36,7 @@ jobs:
       pull-requests: write
       checks: read
       statuses: read
+      actions: read
     uses: suanova/ci-toolkit/.github/workflows/pr-bot.yaml@main
     secrets:
       SUANOVA_BOT_APP_PRIVATE_KEY: ${{ secrets.SUANOVA_BOT_APP_PRIVATE_KEY }}

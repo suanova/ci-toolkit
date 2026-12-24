@@ -29,7 +29,11 @@ def parse_commands(body: str) -> list[Command]:
                 in_fence = True
                 fence_char = char
                 fence_len = length
-            elif char == fence_char and length >= fence_len:
+            elif (
+                char == fence_char
+                and length >= fence_len
+                and not line[length:].strip()
+            ):
                 in_fence = False
             continue
         if in_fence:

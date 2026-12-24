@@ -31,14 +31,16 @@ def marker_tree_sha(
             continue
         if (user.get("login") or "").lower() != trusted:
             continue
-        body = comment.get("body") or ""
-        matches = LGTM_MARKER_RE.findall(body)
-        if matches:
+        body = (comment.get("body") or "").strip()
+        # Only accept a standalone marker comment, so another report posted by
+        # the shared github-actions identity cannot be mistaken for a marker.
+        match = LGTM_MARKER_RE.fullmatch(body)
+        if match:
             found.append(
                 (
                     str(comment.get("created_at") or ""),
                     int(comment.get("id") or 0),
-                    matches[-1].lower(),
+                    match.group(1).lower(),
                 )
             )
     if not found:

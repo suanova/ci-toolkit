@@ -116,5 +116,21 @@ class FilePaginationTests(unittest.TestCase):
         self.assertTrue(all("filter=latest" in path for path in calls))
 
 
+class CheckRunTruncationTests(unittest.TestCase):
+    def test_total_count_exceeding_collected_fails_closed(self):
+        from pr_bot.github_api import TruncatedCheckRunsError
+
+        gh = PRBotGitHub("t", "o/r")
+
+        def fake_request(method, path, body=None, quiet_404=False):
+            if "page=1" in path:
+                return {"total_count": 150, "check_runs": [{"id": i} for i in range(100)]}
+            return {"total_count": 150, "check_runs": [{"id": 100}]}
+
+        gh.request = fake_request
+        with self.assertRaises(TruncatedCheckRunsError):
+            gh.list_check_runs_latest("sha")
+
+
 if __name__ == "__main__":
     unittest.main()

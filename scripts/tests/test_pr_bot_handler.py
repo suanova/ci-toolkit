@@ -240,12 +240,13 @@ class HandleSyncTests(unittest.TestCase):
         self.assertIn(WIP_LABEL, api.removed_labels)
 
     def test_review_sync_recomputes_approved(self):
-        api = FakeHandlerAPI(make_pr())
+        api = FakeHandlerAPI(make_pr(author="dave"))
         api.reviews.append(
-            {"id": 4, "user": {"login": "alice", "type": "User"}, "state": "APPROVE", "body": "", "submitted_at": "2026-01-01T00:00:00Z"}
+            {"id": 4, "user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "", "submitted_at": "2026-01-01T00:00:00Z"}
         )
         handle_sync(api, 7, "pull_request_review", "submitted")
         self.assertIn(APPROVED_LABEL, api.added_labels)
+        self.assertNotIn(APPROVED_LABEL, [l["name"] for l in make_pr(author="dave")["labels"]])
 
 
 class HandlerReviewFixTests(unittest.TestCase):

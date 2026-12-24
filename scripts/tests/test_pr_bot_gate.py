@@ -37,9 +37,20 @@ class FakeAPI:
         self.checks = checks or []
         self.status = status if status is not None else {"total_count": 0, "state": "pending"}
         self.error = error
-        self.comments = []
+        self.repo = "o/r"
+        self.comments = [
+            {
+                "id": 0,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": "<!-- lgtm-tree-sha:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        ]
         self.merged = []
         self.get_pull_calls = 0
+
+    def get_commit(self, ref):
+        return {"commit": {"tree": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
 
     def get_pull(self, number):
         self.get_pull_calls += 1
@@ -132,7 +143,9 @@ class GateTests(unittest.TestCase):
         api = FakeAPI([pr_doc(behind=True)], checks=[run(1, "ci")])
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "behind")
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "behind")
-        self.assertEqual(len(api.comments), 1)
+        self.assertEqual(
+            len([c for c in api.comments if c["body"].startswith("PR bot: branch is behind")]), 1
+        )
         self.assertEqual(api.merged, [])
 
     def test_legacy_status_only_is_enough_with_zero_check_runs(self):
@@ -167,8 +180,8 @@ class GateTests(unittest.TestCase):
         )
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "merge-failed")
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "merge-failed")
-        self.assertEqual(len(api.comments), 1)
-        self.assertIn("review required", api.comments[0]["body"])
+        notices = [c for c in api.comments if "review required" in c["body"]]
+        self.assertEqual(len(notices), 1)
 
 
 class LatestRunTests(unittest.TestCase):
@@ -186,6 +199,38 @@ class GateLabelCaseTests(unittest.TestCase):
     def test_lowercase_matching_existing_label_names(self):
         api = FakeAPI([pr_doc(labels=("LGTM", "Approved"))], checks=[run(1, "ci")])
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "merged")
+
+
+class GateStaleLgtmTests(unittest.TestCase):
+    def test_stale_lgtm_marker_blocks_merge(self):
+        api = FakeAPI([pr_doc()], checks=[run(1, "ci")])
+        api.comments[0]["body"] = "<!-- lgtm-tree-sha:" + "b" * 40 + " -->"
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "stale-lgtm")
+        self.assertEqual(api.merged, [])
+
+    def test_two_workflows_same_job_name_both_checked(self):
+        def lookup(run_id):
+            return {"100": "wf-a", "200": "wf-b"}.get(run_id, "")
+
+        runs = [
+            run(1, "test", conclusion="success", details="https://github.com/o/r/actions/runs/100/job/1"),
+            run(2, "test", conclusion="failure", details="https://github.com/o/r/actions/runs/200/job/2"),
+        ]
+        latest = latest_check_runs(runs, workflow_lookup=lookup)
+        self.assertEqual(len(latest), 2)
+
+
+class GateAdmissionRecheckTests(unittest.TestCase):
+    def test_hold_added_during_mergeable_retry_blocks_merge(self):
+        held = pr_doc(labels=("lgtm", "approved", "do-not-merge/hold"), mergeable=True)
+        api = FakeAPI([pr_doc(mergeable=None), held], checks=[run(1, "ci")])
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "do-not-merge")
+        self.assertEqual(api.merged, [])
+
+    def test_external_app_same_name_is_not_own_check(self):
+        external = run(2, "Resolve PR", conclusion="failure", app_id=2)
+        external["app"]["slug"] = "external-app"
+        self.assertEqual(len(latest_check_runs([external])), 1)
 
 
 if __name__ == "__main__":

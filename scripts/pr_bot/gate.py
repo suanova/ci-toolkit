@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 from repo_agent.github_api import GitHubError
 
+from .approvals import marker_tree_sha
 from .handler import APPROVED_LABEL, LGTM_LABEL, label_names, post_once
 
 ALLOWED_CONCLUSIONS = {"success", "neutral", "skipped"}
 MERGEABLE_RETRIES = 3
 DEFAULT_OWN_CHECK_NAMES = ("Resolve PR", "Evaluate PR")
+_ACTION_RUN_RE = re.compile(r"/actions/runs/(\d+)")
 
 
 def _own_names(names) -> set[str]:
@@ -20,6 +23,9 @@ def _own_names(names) -> set[str]:
 def _is_own_check(run: dict, current_run_id: str, own_names: set[str]) -> bool:
     if current_run_id and f"/actions/runs/{current_run_id}/" in (run.get("details_url") or ""):
         return True
+    slug = (run.get("app") or {}).get("slug")
+    if slug and slug != "github-actions":
+        return False
     name = (run.get("name") or "").lower()
     if name in own_names:
         return True
@@ -27,14 +33,27 @@ def _is_own_check(run: dict, current_run_id: str, own_names: set[str]) -> bool:
     return any(name.endswith(" / " + own) for own in own_names)
 
 
-def latest_check_runs(runs: list[dict], current_run_id: str = "", own_names=None) -> list[dict]:
+def latest_check_runs(
+    runs: list[dict],
+    current_run_id: str = "",
+    own_names=None,
+    workflow_lookup=None,
+) -> list[dict]:
     own = _own_names(own_names) or _own_names(DEFAULT_OWN_CHECK_NAMES)
     selected: dict[tuple, dict] = {}
     for run in runs:
         if _is_own_check(run, current_run_id, own):
             continue
         app = run.get("app") or {}
-        key = (app.get("id"), run.get("name"))
+        name = run.get("name")
+        details = run.get("details_url") or ""
+        match = _ACTION_RUN_RE.search(details)
+        workflow_id = ""
+        if match and workflow_lookup is not None:
+            workflow_id = workflow_lookup(match.group(1))
+        # Separate workflows can share app id + job name; keep them distinct
+        # and dedupe only reruns of the same workflow.
+        key = (app.get("id"), name, workflow_id)
         prev = selected.get(key)
         if prev is None or int(run.get("id") or 0) > int(prev.get("id") or 0):
             selected[key] = run
@@ -50,8 +69,10 @@ def _conclusions_ok(runs: list[dict]) -> tuple[bool, str]:
     return True, ""
 
 
-def checks_ok(runs: list[dict], current_run_id: str = "", own_names=None) -> tuple[bool, str]:
-    latest = latest_check_runs(runs, current_run_id, own_names)
+def checks_ok(
+    runs: list[dict], current_run_id: str = "", own_names=None, workflow_lookup=None
+) -> tuple[bool, str]:
+    latest = latest_check_runs(runs, current_run_id, own_names, workflow_lookup)
     if not latest:
         return False, "no-check-runs"
     return _conclusions_ok(latest)
@@ -78,15 +99,20 @@ def evaluate_gate(
     sleep=time.sleep,
     merge_api=None,
 ) -> str:
-    pr = api.get_pull(number)
-    if pr.get("state") != "open" or pr.get("draft"):
-        return "not-open-or-draft"
+    def admission_reason(doc: dict) -> str:
+        if doc.get("state") != "open" or doc.get("draft"):
+            return "not-open-or-draft"
+        current_labels = label_names(doc)
+        if LGTM_LABEL not in current_labels or APPROVED_LABEL not in current_labels:
+            return "missing-labels"
+        if any(name and name.startswith("do-not-merge/") for name in current_labels):
+            return "do-not-merge"
+        return ""
 
-    labels = label_names(pr)
-    if LGTM_LABEL not in labels or APPROVED_LABEL not in labels:
-        return "missing-labels"
-    if any(name and name.startswith("do-not-merge/") for name in labels):
-        return "do-not-merge"
+    pr = api.get_pull(number)
+    reason = admission_reason(pr)
+    if reason:
+        return reason
 
     attempts = 0
     while attempts < MERGEABLE_RETRIES:
@@ -100,6 +126,9 @@ def evaluate_gate(
         if sleep:
             sleep(attempts)
         pr = api.get_pull(number)
+        reason = admission_reason(pr)
+        if reason:
+            return reason
     if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
         return "conflict"
     if pr.get("mergeable_state") == "behind":
@@ -115,14 +144,42 @@ def evaluate_gate(
     if not head_sha:
         return "missing-head"
 
+    # Validate the approval state against the exact head being merged; the
+    # label alone could be stale if sync has not run for this head.
+    comments = api.list_issue_comments_all(number)
+    marker = marker_tree_sha(comments)
+    tree_sha = (
+        ((api.get_commit(head_sha) or {}).get("commit") or {})
+        .get("tree", {})
+        .get("sha")
+        or ""
+    )
+    if not tree_sha or marker is None or marker != tree_sha.lower():
+        return "stale-lgtm"
+
     status_doc = api.get_combined_status(head_sha)
     status_total = status_doc.get("total_count")
     if status_total is None:
         status_total = len(status_doc.get("statuses") or [])
     status_ok, status_why = statuses_ok(status_doc)
     if not skip_checks:
+        try:
+            raw_runs = api.list_check_runs_latest(head_sha)
+        except GitHubError as exc:
+            return f"check-runs-error:{exc.status}"
+        wf_cache: dict[str, str] = {}
+
+        def workflow_lookup(run_id: str) -> str:
+            if run_id not in wf_cache:
+                try:
+                    data = api.request("GET", f"/repos/{api.repo}/actions/runs/{run_id}") or {}
+                    wf_cache[run_id] = str(data.get("workflow_id") or "")
+                except GitHubError:
+                    wf_cache[run_id] = ""
+            return wf_cache[run_id]
+
         latest = latest_check_runs(
-            api.list_check_runs_latest(head_sha), current_run_id, own_check_names
+            raw_runs, current_run_id, own_check_names, workflow_lookup
         )
         if not latest and int(status_total or 0) == 0:
             return "no-check-runs"

@@ -28,7 +28,7 @@ DEFAULT_LABEL_COLORS = {
     WIP_LABEL: "b60205",
 }
 
-_WIP_RE = re.compile(r"(?i)(?:^|\W)WIP(?:\W|$)|\[WIP\]")
+_WIP_RE = re.compile(r"(?i)^\s*(?:\[wip\]|wip(?:\W|$))")
 
 
 def label_names(pr: dict) -> set[str]:
@@ -72,10 +72,25 @@ def _head_tree_sha(api, pr: dict) -> str:
 
 def _changed_files_owners(api, pr: dict):
     files = api.list_pull_files_all(pr["number"])
-    paths = [f.get("filename") for f in files if f.get("filename")]
+    names = [f.get("filename") for f in files if f.get("filename")]
+    lookup = set(names)
+    for f in files:
+        if f.get("previous_filename"):
+            lookup.add(f["previous_filename"])
     base_ref = (pr.get("base") or {}).get("ref") or "main"
-    owners_by_file = owners_for_files(api, base_ref, paths)
-    return paths, owners_by_file, union_owners(owners_by_file)
+    per_path = owners_for_files(api, base_ref, sorted(lookup))
+    owners_by_file = {}
+    for f in files:
+        name = f.get("filename")
+        if not name:
+            continue
+        merged = per_path.get(name)
+        previous = f.get("previous_filename")
+        if previous and per_path.get(previous) is not None:
+            merged = per_path[previous] if merged is None else merged.union(per_path[previous])
+        if merged is not None:
+            owners_by_file[name] = merged
+    return names, owners_by_file, union_owners(owners_by_file)
 
 
 def recompute_approved(api, pr: dict, owners_by_file) -> bool:
@@ -118,17 +133,24 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
     owner_cmds = {"lgtm", "lgtm-cancel", "approve", "approve-cancel"}
     needs_owners = any(cmd.name in owner_cmds for cmd in commands)
     pr = api.get_pull(number)
+    if pr.get("state") != "open":
+        return
     actor = (user.get("login") or "").lower()
     author = ((pr.get("user") or {}).get("login") or "").lower()
+    labels = label_names(pr)
     owners_by_file = {}
     all_owners = None
     owners_error = None
     if needs_owners:
         try:
             _, owners_by_file, all_owners = _changed_files_owners(api, pr)
-        except (GitHubError, OwnersParseError, TruncatedPullFilesError) as exc:
+        except (OwnersParseError, TruncatedPullFilesError) as exc:
             owners_error = exc
-    labels = label_names(pr)
+            if APPROVED_LABEL in labels:
+                api.remove_label(number, APPROVED_LABEL)
+                labels.discard(APPROVED_LABEL)
+        except GitHubError as exc:
+            owners_error = exc
     need_recompute = False
 
     for cmd in commands:
@@ -144,15 +166,17 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
                     f"@{actor} is not a reviewer or approver in OWNERS for the changed files.",
                 )
             else:
+                tree_sha = _head_tree_sha(api, pr)
+                if not tree_sha:
+                    api.post_comment(number, f"@{actor} could not read the PR head tree SHA; `lgtm` not added.")
+                    continue
                 _ensure_label(api, LGTM_LABEL)
                 api.add_labels(number, [LGTM_LABEL])
                 try:
                     api.add_assignees(number, [actor])
                 except GitHubError:
                     pass
-                tree_sha = _head_tree_sha(api, pr)
-                if tree_sha:
-                    api.post_comment(number, f"<!-- lgtm-tree-sha:{tree_sha} -->")
+                api.post_comment(number, f"<!-- lgtm-tree-sha:{tree_sha} -->")
                 labels.add(LGTM_LABEL)
         elif cmd.name == "lgtm-cancel":
             if owners_error is not None:
@@ -201,6 +225,8 @@ def handle_sync(
     event: dict | None = None,
 ) -> None:
     pr = api.get_pull(number)
+    if pr.get("state") != "open":
+        return
     labels = label_names(pr)
     title = pr.get("title") or ""
     if _WIP_RE.search(title):
@@ -215,10 +241,11 @@ def handle_sync(
     if LGTM_LABEL in labels:
         _validate_lgtm(api, pr, number, labels, trusted_bot_login, action)
 
-    # Review bodies and inline review comments can carry commands too.
-    if event is not None and event_name in (
-        "pull_request_review",
-        "pull_request_review_comment",
+    # Review bodies and inline review comments can carry commands too; a
+    # dismissed review must not re-run the commands in its body.
+    if event is not None and (
+        (event_name == "pull_request_review" and action == "submitted")
+        or event_name == "pull_request_review_comment"
     ):
         source = (event.get("review") if event_name == "pull_request_review" else event.get("comment")) or {}
         body = source.get("body") or ""
@@ -234,7 +261,12 @@ def handle_sync(
 
     try:
         _, owners_by_file, _ = _changed_files_owners(api, pr)
-    except (GitHubError, OwnersParseError, TruncatedPullFilesError):
+    except (OwnersParseError, TruncatedPullFilesError):
+        if APPROVED_LABEL in labels:
+            api.remove_label(number, APPROVED_LABEL)
+            labels.discard(APPROVED_LABEL)
+        return
+    except GitHubError:
         return
     recompute_approved(api, pr, owners_by_file)
 

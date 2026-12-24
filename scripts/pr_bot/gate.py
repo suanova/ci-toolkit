@@ -6,7 +6,7 @@ import time
 
 from repo_agent.github_api import GitHubError
 
-from .handler import APPROVED_LABEL, LGTM_LABEL, post_once
+from .handler import APPROVED_LABEL, LGTM_LABEL, label_names, post_once
 
 ALLOWED_CONCLUSIONS = {"success", "neutral", "skipped"}
 MERGEABLE_RETRIES = 3
@@ -36,13 +36,7 @@ def latest_check_runs(runs: list[dict], current_run_id: str = "", own_names=None
         app = run.get("app") or {}
         key = (app.get("id"), run.get("name"))
         prev = selected.get(key)
-        if prev is None or (
-            str(run.get("created_at") or run.get("completed_at") or ""),
-            int(run.get("id") or 0),
-        ) > (
-            str(prev.get("created_at") or prev.get("completed_at") or ""),
-            int(prev.get("id") or 0),
-        ):
+        if prev is None or int(run.get("id") or 0) > int(prev.get("id") or 0):
             selected[key] = run
     return list(selected.values())
 
@@ -88,7 +82,7 @@ def evaluate_gate(
     if pr.get("state") != "open" or pr.get("draft"):
         return "not-open-or-draft"
 
-    labels = {l.get("name") for l in (pr.get("labels") or []) if l.get("name")}
+    labels = label_names(pr)
     if LGTM_LABEL not in labels or APPROVED_LABEL not in labels:
         return "missing-labels"
     if any(name and name.startswith("do-not-merge/") for name in labels):

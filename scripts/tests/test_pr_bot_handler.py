@@ -93,6 +93,7 @@ class FakeHandlerAPI:
 def make_pr(labels=(), title="Feature", author="author"):
     return {
         "number": 7,
+        "state": "open",
         "title": title,
         "user": {"login": author, "type": "User"},
         "head": {"sha": "headsha"},
@@ -278,6 +279,31 @@ class HandlerReviewFixTests(unittest.TestCase):
         event = {"review": {"user": {"login": "bob", "type": "User"}, "body": "/lgtm", "state": "COMMENTED"}}
         handle_sync(api, 7, "pull_request_review", "submitted", event=event)
         self.assertIn(LGTM_LABEL, api.added_labels)
+
+
+class SecondReviewFixTests(unittest.TestCase):
+    def test_dismissed_review_does_not_reexecute_commands(self):
+        api = FakeHandlerAPI(make_pr())
+        event = {"review": {"user": {"login": "bob", "type": "User"}, "body": "/lgtm", "state": "DISMISSED"}}
+        handle_sync(api, 7, "pull_request_review", "dismissed", event=event)
+        self.assertNotIn(LGTM_LABEL, api.added_labels)
+
+    def test_closed_pr_commands_ignored(self):
+        pr = make_pr()
+        pr["state"] = "closed"
+        api = FakeHandlerAPI(pr)
+        fire(api, "bob", "/lgtm")
+        self.assertEqual(api.added_labels, [])
+
+    def test_owners_parse_error_removes_approved_label(self):
+        api = FakeHandlerAPI(make_pr(labels=[APPROVED_LABEL]), owners_text="approvers: [bad\n")
+        handle_sync(api, 7, "pull_request_target", "labeled")
+        self.assertIn(APPROVED_LABEL, api.removed_labels)
+
+    def test_wip_word_in_middle_of_title_not_wip(self):
+        api = FakeHandlerAPI(make_pr(title="fix: WIP label detection"))
+        handle_sync(api, 7, "pull_request_target", "edited")
+        self.assertNotIn(WIP_LABEL, api.added_labels)
 
 
 if __name__ == "__main__":

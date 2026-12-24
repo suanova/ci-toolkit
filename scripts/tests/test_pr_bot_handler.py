@@ -376,5 +376,27 @@ class ThirdReviewFixTests(unittest.TestCase):
         self.assertIn(APPROVED_LABEL, api.removed_labels)
 
 
+class MarkerDeleteFailureTests(unittest.TestCase):
+    def test_delete_failure_falls_back_to_cleared_sentinel(self):
+        from repo_agent.github_api import GitHubError
+        from pr_bot.approvals import marker_tree_sha
+
+        class FailingDeleteAPI(FakeHandlerAPI):
+            def delete_comment(self, comment_id):
+                raise GitHubError(500, "boom")
+
+        api = FailingDeleteAPI(make_pr(labels=[LGTM_LABEL]), tree=TREE_B)
+        api.comments.append({
+            "id": 1,
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "body": f"LGTM label has been added.  <details>Git tree hash: {TREE_A}</details>",
+            "created_at": "2026-01-01T00:00:00Z",
+        })
+        handle_sync(api, 7, "pull_request_target", "synchronize")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+        self.assertIsNone(marker_tree_sha(api.comments))
+        self.assertTrue(any("New changes are detected" in c["body"] for c in api.comments))
+
+
 if __name__ == "__main__":
     unittest.main()

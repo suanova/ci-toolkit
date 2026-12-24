@@ -78,6 +78,7 @@ def _head_tree_sha(api, pr: dict) -> str:
 
 def _clear_lgtm_markers(api, number: int, trusted_bot_login: str) -> None:
     trusted = trusted_bot_login.lower()
+    failed = False
     for comment in api.list_issue_comments_all(number):
         user = comment.get("user") or {}
         if not is_bot(user) or (user.get("login") or "").lower() != trusted:
@@ -85,8 +86,16 @@ def _clear_lgtm_markers(api, number: int, trusted_bot_login: str) -> None:
         if marker_value(comment.get("body") or "") is None:
             continue
         comment_id = int(comment.get("id") or 0)
-        if comment_id:
+        if not comment_id:
+            continue
+        try:
             api.delete_comment(comment_id)
+        except GitHubError:
+            failed = True
+    if failed:
+        # Deleting the marker failed; post the legacy cleared sentinel so the
+        # stale marker cannot be reused, and never abort the caller.
+        api.post_comment(number, "<!-- lgtm-tree-sha:cleared -->")
 
 
 def _changed_files_owners(api, pr: dict):

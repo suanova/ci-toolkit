@@ -171,5 +171,18 @@ class GateTests(unittest.TestCase):
         self.assertIn("review required", api.comments[0]["body"])
 
 
+class LatestRunTests(unittest.TestCase):
+    def test_newer_in_progress_run_beats_older_completed(self):
+        older = run(4, "ci", conclusion="success", app_id=1)
+        older["created_at"] = "2026-01-01T00:00:00Z"
+        older["completed_at"] = "2026-01-01T00:01:00Z"
+        newer = run(5, "ci", status="in_progress", conclusion=None, app_id=1)
+        newer["created_at"] = "2026-01-01T00:02:00Z"
+        newer["completed_at"] = None
+        ok, why = checks_ok([older, newer])
+        self.assertFalse(ok)
+        self.assertIn("ci", why)
+
+
 if __name__ == "__main__":
     unittest.main()

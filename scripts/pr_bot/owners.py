@@ -76,6 +76,14 @@ def parse_owners(text: str) -> Owners:
             raise OwnersParseError(f"line {lineno}: tabs are not supported")
         stripped = line.strip()
         indented = line[:1].isspace()
+        if stripped.startswith("-"):
+            if current is None:
+                raise OwnersParseError(f"line {lineno}: unexpected list item")
+            item = stripped[1:].strip()
+            if not item or item.startswith("["):
+                raise OwnersParseError(f"line {lineno}: nested or empty list item is unsupported")
+            getattr(owners, current).add(_scalar(item))
+            continue
         if not indented:
             if ":" not in stripped:
                 raise OwnersParseError(f"line {lineno}: expected 'key:'")
@@ -93,14 +101,7 @@ def parse_owners(text: str) -> Owners:
                 getattr(owners, current).update(values)
                 current = None
             continue
-        if current is None:
-            raise OwnersParseError(f"line {lineno}: unexpected indentation")
-        if not stripped.startswith("-"):
-            raise OwnersParseError(f"line {lineno}: expected list item '- username'")
-        item = stripped[1:].strip()
-        if not item or item.startswith("["):
-            raise OwnersParseError(f"line {lineno}: nested or empty list item is unsupported")
-        getattr(owners, current).add(_scalar(item))
+        raise OwnersParseError(f"line {lineno}: expected list item '- username'")
     return owners
 
 

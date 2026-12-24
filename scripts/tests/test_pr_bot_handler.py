@@ -247,5 +247,38 @@ class HandleSyncTests(unittest.TestCase):
         self.assertIn(APPROVED_LABEL, api.added_labels)
 
 
+class HandlerReviewFixTests(unittest.TestCase):
+    def test_label_names_case_insensitive(self):
+        from pr_bot.handler import label_names
+
+        self.assertEqual(label_names({"labels": [{"name": "LGTM"}, {"name": "Approved"}]}), {"lgtm", "approved"})
+
+    def test_post_once_ignores_spoofed_prefix(self):
+        from pr_bot.handler import post_once
+
+        api = FakeHandlerAPI(make_pr())
+        api.comments.append({"id": 1, "user": {"login": "mallory", "type": "User"}, "body": "prefix: fake", "created_at": "2026-01-01T00:00:00Z"})
+        self.assertTrue(post_once(api, 7, "prefix:", "real notice"))
+        self.assertEqual(len(api.comments), 2)
+
+    def test_cc_422_is_reported_not_crashed(self):
+        from repo_agent.github_api import GitHubError
+        from pr_bot.handler import handle_comment
+
+        class RejectingAPI(FakeHandlerAPI):
+            def request_reviewers(self, number, users):
+                raise GitHubError(422, "not a collaborator")
+
+        api = RejectingAPI(make_pr())
+        fire(api, "bob", "/cc @outsider")
+        self.assertTrue(any("could not request review" in c["body"] for c in api.comments))
+
+    def test_review_body_commands_are_dispatched(self):
+        api = FakeHandlerAPI(make_pr())
+        event = {"review": {"user": {"login": "bob", "type": "User"}, "body": "/lgtm", "state": "COMMENTED"}}
+        handle_sync(api, 7, "pull_request_review", "submitted", event=event)
+        self.assertIn(LGTM_LABEL, api.added_labels)
+
+
 if __name__ == "__main__":
     unittest.main()

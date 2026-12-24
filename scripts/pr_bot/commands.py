@@ -18,15 +18,18 @@ _COMMAND_RE = re.compile(r"^/([A-Za-z0-9_-]+)(?:\s+(.*))?$")
 def parse_commands(body: str) -> list[Command]:
     commands: list[Command] = []
     in_fence = False
-    fence_marker = ""
+    fence_char = ""
+    fence_len = 0
     for raw_line in (body or "").splitlines():
         line = raw_line.strip()
         if line.startswith("```") or line.startswith("~~~"):
-            marker = line[:3]
+            char = line[0]
+            length = len(line) - len(line.lstrip(char))
             if not in_fence:
                 in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
+                fence_char = char
+                fence_len = length
+            elif char == fence_char and length >= fence_len:
                 in_fence = False
             continue
         if in_fence:

@@ -77,5 +77,12 @@ reviewers: [Bob, 'carol']
         self.assertEqual(ancestor_dirs("a/b/c.txt"), [".", "a", "a/b"])
 
 
+class OwnersUnindentedTests(unittest.TestCase):
+    def test_unindented_sequence_items(self):
+        owners = parse_owners("approvers:\n- alice\nreviewers:\n- bob\n")
+        self.assertEqual(owners.approvers, {"alice"})
+        self.assertEqual(owners.reviewers, {"bob"})
+
+
 if __name__ == "__main__":
     unittest.main()

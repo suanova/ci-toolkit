@@ -101,12 +101,13 @@ def compute_approvals(
         if kind in ("issue_comment", "review_comment"):
             apply_commands(login, item.get("body") or "")
         else:
-            if item.get("state") == "DISMISSED" or item.get("dismissed_at"):
+            review_state = str(item.get("state") or "").upper()
+            if review_state == "DISMISSED" or item.get("dismissed_at"):
                 continue
             apply_commands(login, item.get("body") or "")
-            if item.get("state") == "APPROVE":
+            if review_state in ("APPROVE", "APPROVED"):
                 state[login] = "approve"
-            elif item.get("state") == "CHANGES_REQUESTED":
+            elif review_state == "CHANGES_REQUESTED":
                 state[login] = "cancel"
 
     author_l = author.lower()

@@ -37,10 +37,10 @@ def latest_check_runs(runs: list[dict], current_run_id: str = "", own_names=None
         key = (app.get("id"), run.get("name"))
         prev = selected.get(key)
         if prev is None or (
-            str(run.get("completed_at") or ""),
+            str(run.get("created_at") or run.get("completed_at") or ""),
             int(run.get("id") or 0),
         ) > (
-            str(prev.get("completed_at") or ""),
+            str(prev.get("created_at") or prev.get("completed_at") or ""),
             int(prev.get("id") or 0),
         ):
             selected[key] = run

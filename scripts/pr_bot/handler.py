@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from repo_agent.github_api import GitHubError
+
 from .approvals import (
     DEFAULT_BOT_LOGIN,
     compute_approvals,
@@ -11,7 +13,8 @@ from .approvals import (
     marker_tree_sha,
 )
 from .commands import parse_commands
-from .owners import owners_for_files, union_owners
+from .github_api import TruncatedPullFilesError
+from .owners import OwnersParseError, owners_for_files, union_owners
 
 LGTM_LABEL = "lgtm"
 APPROVED_LABEL = "approved"
@@ -29,19 +32,42 @@ _WIP_RE = re.compile(r"(?i)(?:^|\W)WIP(?:\W|$)|\[WIP\]")
 
 
 def label_names(pr: dict) -> set[str]:
-    return {label.get("name") for label in (pr.get("labels") or []) if label.get("name")}
+    return {
+        label.get("name").lower()
+        for label in (pr.get("labels") or [])
+        if label.get("name")
+    }
 
 
 def _ensure_label(api, name: str) -> None:
     api.ensure_label(name, DEFAULT_LABEL_COLORS.get(name, "ededed"))
 
 
-def post_once(api, number: int, prefix: str, body: str) -> bool:
+def post_once(
+    api,
+    number: int,
+    prefix: str,
+    body: str,
+    trusted_bot_login: str = DEFAULT_BOT_LOGIN,
+) -> bool:
+    trusted = trusted_bot_login.lower()
     for comment in api.list_issue_comments_all(number):
+        user = comment.get("user") or {}
+        if not is_bot(user) or (user.get("login") or "").lower() != trusted:
+            continue
         if (comment.get("body") or "").startswith(prefix):
             return False
     api.post_comment(number, body)
     return True
+
+
+def _head_tree_sha(api, pr: dict) -> str:
+    sha = (
+        ((api.get_commit(pr["head"]["sha"]) or {}).get("commit") or {})
+        .get("tree", {})
+        .get("sha")
+    )
+    return (sha or "").lower()
 
 
 def _changed_files_owners(api, pr: dict):
@@ -89,15 +115,27 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
     if not commands:
         return
 
+    owner_cmds = {"lgtm", "lgtm-cancel", "approve", "approve-cancel"}
+    needs_owners = any(cmd.name in owner_cmds for cmd in commands)
     pr = api.get_pull(number)
     actor = (user.get("login") or "").lower()
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    _, owners_by_file, all_owners = _changed_files_owners(api, pr)
+    owners_by_file = {}
+    all_owners = None
+    owners_error = None
+    if needs_owners:
+        try:
+            _, owners_by_file, all_owners = _changed_files_owners(api, pr)
+        except (GitHubError, OwnersParseError, TruncatedPullFilesError) as exc:
+            owners_error = exc
     labels = label_names(pr)
     need_recompute = False
 
     for cmd in commands:
         if cmd.name == "lgtm":
+            if owners_error is not None:
+                api.post_comment(number, f"@{actor} could not load OWNERS: {owners_error}")
+                continue
             if actor == author:
                 api.post_comment(number, "you cannot LGTM your own PR.")
             elif actor not in all_owners.lgtm_capable:
@@ -108,16 +146,18 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
             else:
                 _ensure_label(api, LGTM_LABEL)
                 api.add_labels(number, [LGTM_LABEL])
-                api.add_assignees(number, [actor])
-                tree_sha = (
-                    ((api.get_commit(pr["head"]["sha"]) or {}).get("commit") or {})
-                    .get("tree", {})
-                    .get("sha")
-                )
+                try:
+                    api.add_assignees(number, [actor])
+                except GitHubError:
+                    pass
+                tree_sha = _head_tree_sha(api, pr)
                 if tree_sha:
-                    api.post_comment(number, f"<!-- lgtm-tree-sha:{tree_sha.lower()} -->")
+                    api.post_comment(number, f"<!-- lgtm-tree-sha:{tree_sha} -->")
                 labels.add(LGTM_LABEL)
         elif cmd.name == "lgtm-cancel":
+            if owners_error is not None:
+                api.post_comment(number, f"@{actor} could not load OWNERS: {owners_error}")
+                continue
             if actor == author or actor in all_owners.lgtm_capable:
                 api.remove_label(number, LGTM_LABEL)
                 labels.discard(LGTM_LABEL)
@@ -125,6 +165,9 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
                 # commit cannot reuse the stale marker.
                 api.post_comment(number, "<!-- lgtm-tree-sha:cleared -->")
         elif cmd.name in ("approve", "approve-cancel"):
+            if owners_error is not None:
+                api.post_comment(number, f"@{actor} could not load OWNERS: {owners_error}")
+                continue
             need_recompute = True
         elif cmd.name == "hold":
             _ensure_label(api, HOLD_LABEL)
@@ -134,9 +177,15 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
             api.remove_label(number, HOLD_LABEL)
             labels.discard(HOLD_LABEL)
         elif cmd.name == "cc" and cmd.arg:
-            api.request_reviewers(number, [cmd.arg])
+            try:
+                api.request_reviewers(number, [cmd.arg])
+            except GitHubError as exc:
+                api.post_comment(number, f"@{actor} could not request review from {cmd.arg}: {exc}")
         elif cmd.name == "assign" and cmd.arg:
-            api.add_assignees(number, [cmd.arg])
+            try:
+                api.add_assignees(number, [cmd.arg])
+            except GitHubError as exc:
+                api.post_comment(number, f"@{actor} could not assign {cmd.arg}: {exc}")
 
     if need_recompute:
         pr = api.get_pull(number)
@@ -149,6 +198,7 @@ def handle_sync(
     event_name: str,
     action: str,
     trusted_bot_login: str = DEFAULT_BOT_LOGIN,
+    event: dict | None = None,
 ) -> None:
     pr = api.get_pull(number)
     labels = label_names(pr)
@@ -163,9 +213,29 @@ def handle_sync(
         labels.discard(WIP_LABEL)
 
     if LGTM_LABEL in labels:
-        _validate_lgtm(api, pr, number, labels, trusted_bot_login)
+        _validate_lgtm(api, pr, number, labels, trusted_bot_login, action)
 
-    _, owners_by_file, _ = _changed_files_owners(api, pr)
+    # Review bodies and inline review comments can carry commands too.
+    if event is not None and event_name in (
+        "pull_request_review",
+        "pull_request_review_comment",
+    ):
+        source = (event.get("review") if event_name == "pull_request_review" else event.get("comment")) or {}
+        body = source.get("body") or ""
+        if body:
+            handle_comment(
+                api,
+                {
+                    "issue": {"number": number, "pull_request": {}},
+                    "comment": {"user": source.get("user") or {}, "body": body},
+                },
+                trusted_bot_login,
+            )
+
+    try:
+        _, owners_by_file, _ = _changed_files_owners(api, pr)
+    except (GitHubError, OwnersParseError, TruncatedPullFilesError):
+        return
     recompute_approved(api, pr, owners_by_file)
 
 
@@ -175,15 +245,23 @@ def _validate_lgtm(
     number: int,
     labels: set[str],
     trusted_bot_login: str,
+    action: str = "",
 ) -> None:
     """Fail closed when lgtm has no trusted marker or the content changed."""
     comments = api.list_issue_comments_all(number)
     marker = marker_tree_sha(comments, trusted_bot_login)
-    tree_sha = (
-        ((api.get_commit(pr["head"]["sha"]) or {}).get("commit") or {})
-        .get("tree", {})
-        .get("sha")
-    )
+    tree_sha = _head_tree_sha(api, pr)
+    if not tree_sha:
+        api.remove_label(number, LGTM_LABEL)
+        labels.discard(LGTM_LABEL)
+        post_once(
+            api,
+            number,
+            "PR bot: could not verify lgtm tree",
+            "PR bot: could not verify the LGTM tree hash; removed `lgtm`, please `/lgtm` again.",
+            trusted_bot_login,
+        )
+        return
     if marker is None:
         api.remove_label(number, LGTM_LABEL)
         labels.discard(LGTM_LABEL)
@@ -192,16 +270,23 @@ def _validate_lgtm(
             number,
             "LGTM label is invalid",
             "LGTM label is invalid (missing trusted tree marker) and has been removed. Please /lgtm again.",
+            trusted_bot_login,
         )
-    elif marker != (tree_sha or "").lower():
+    elif marker != tree_sha:
         api.remove_label(number, LGTM_LABEL)
         labels.discard(LGTM_LABEL)
         api.post_comment(number, "<!-- lgtm-tree-sha:cleared -->")
         api.post_comment(number, "New changes are detected. LGTM label has been removed.")
+        author = ((pr.get("user") or {}).get("login") or "").lower()
         assignees = [
             a.get("login")
             for a in (pr.get("assignees") or [])
-            if a.get("login") and not is_bot(a)
+            if a.get("login")
+            and not is_bot(a)
+            and (a.get("login") or "").lower() != author
         ]
-        if assignees:
-            api.request_reviewers(number, assignees)
+        if assignees and action == "synchronize":
+            try:
+                api.request_reviewers(number, assignees)
+            except GitHubError:
+                pass

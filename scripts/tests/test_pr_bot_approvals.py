@@ -70,7 +70,21 @@ class ApprovalTests(unittest.TestCase):
             files,
             comments,
             [],
-            [review(3, "alice", "APPROVE", at="2026-01-01T00:00:03Z")],
+            [review(3, "alice", "APPROVED", at="2026-01-01T00:00:03Z")],
+            author="dave",
+        )
+        self.assertTrue(res.approved)
+
+        # GitHub REST review state casing; also an APPROVED review clears an
+        # earlier CHANGES_REQUESTED from the same approver.
+        res = compute_approvals(
+            files,
+            [],
+            [],
+            [
+                review(5, "alice", "CHANGES_REQUESTED", at="2026-01-01T00:00:01Z"),
+                review(6, "alice", "APPROVED", at="2026-01-01T00:00:02Z"),
+            ],
             author="dave",
         )
         self.assertTrue(res.approved)

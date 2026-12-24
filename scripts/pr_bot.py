@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     if command == "sync":
         api = PRBotGitHub(token, repo, api_url)
         action = str(event.get("action") or "")
-        handle_sync(api, number, event_name, action)
+        handle_sync(api, number, event_name, action, event=event)
         return 0
     if command == "gate":
         # Reads/comments use github.token; only the merge needs the App token

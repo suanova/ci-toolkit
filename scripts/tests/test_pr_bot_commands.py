@@ -60,5 +60,11 @@ please /hold
         self.assertEqual(parse_commands("/unknown foo\n/lgtm extra"), [])
 
 
+class CommandFenceTests(unittest.TestCase):
+    def test_four_backtick_fence_wraps_inner_three_backtick_block(self):
+        body = "````markdown\n```\n/lgtm\n```\n````\n"
+        self.assertEqual(parse_commands(body), [])
+
+
 if __name__ == "__main__":
     unittest.main()

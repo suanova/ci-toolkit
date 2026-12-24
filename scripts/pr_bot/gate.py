@@ -9,6 +9,7 @@ from repo_agent.github_api import GitHubError
 
 from .approvals import marker_tree_sha
 from .handler import APPROVED_LABEL, LGTM_LABEL, approval_coverage_ok, label_names, post_once
+from .owners import OwnersParseError
 
 ALLOWED_CONCLUSIONS = {"success", "neutral", "skipped"}
 MERGEABLE_RETRIES = 3
@@ -181,7 +182,7 @@ def evaluate_gate(
     try:
         if not approval_coverage_ok(api, pr):
             return "approval-unverified"
-    except GitHubError:
+    except (GitHubError, OwnersParseError):
         return "approval-unverified"
 
     status_doc = api.get_combined_status(head_sha)

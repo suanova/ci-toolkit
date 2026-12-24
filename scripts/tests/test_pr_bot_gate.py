@@ -289,6 +289,11 @@ class GateFinalChecksTests(unittest.TestCase):
         api.list_reviews_all = lambda n: []
         self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "approval-unverified")
 
+    def test_malformed_owners_fails_closed(self):
+        api = FakeAPI([pr_doc()], checks=[run(1, "ci")])
+        api.get_contents = lambda path, ref: "approvers:\n-alice\n" if path == "OWNERS" else None
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "approval-unverified")
+
     def test_failed_workflow_lookup_does_not_collapse_runs(self):
         runs = [
             run(10, "test", conclusion="failure",

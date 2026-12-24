@@ -1,0 +1,159 @@
+# Reusable Prow-style PR bot: /lgtm, /approve, /hold, OWNERS approval and auto squash-merge.
+# Callers trigger it on PR/comment/CI events and pass repo vars/secrets.
+
+name: pr-bot
+
+on:
+  workflow_call:
+    inputs:
+      toolkit_ref:
+        description: Git ref of suanova/ci-toolkit to run scripts from (empty = current branch if it exists there, else main)
+        type: string
+        default: ''
+      runner_labels:
+        description: Runner labels for all jobs
+        type: string
+        default: ubuntu-latest
+      bot_client_id:
+        description: GitHub App client id for suanova-bot
+        type: string
+        required: true
+      bot_repositories:
+        description: Comma-separated repos the App token can access (defaults to the caller repo)
+        type: string
+        default: ''
+    secrets:
+      # optional so a fork PR's pull_request_review call is not rejected before
+      # the caller/resolve guards can skip it (fork PRs get no secrets)
+      SUANOVA_BOT_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  resolve:
+    name: Resolve PR
+    if: >
+      (github.event_name != 'pull_request_review' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'pull_request_review_comment' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'issue_comment' ||
+       github.event.issue.pull_request != null)
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ${{ inputs.runner_labels }}
+    timeout-minutes: 5
+    outputs:
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+    steps:
+      - name: Resolve CI toolkit ref
+        id: toolkit-ref
+        env:
+          REQUESTED_REF: ${{ inputs.toolkit_ref }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF}"
+          if [ -z "$ref" ]; then
+            ref="$BRANCH"
+            if ! git ls-remote --exit-code --heads https://github.com/suanova/ci-toolkit.git "refs/heads/${ref}" >/dev/null 2>&1; then
+              ref=main
+            fi
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout CI toolkit
+        uses: actions/checkout@v7
+        with:
+          repository: suanova/ci-toolkit
+          ref: ${{ steps.toolkit-ref.outputs.ref }}
+          path: .ci-toolkit
+          persist-credentials: false
+
+      - name: Resolve PR number
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .ci-toolkit/scripts/pr_bot.py resolve
+
+  pr-bot:
+    name: Evaluate PR
+    needs: resolve
+    if: needs.resolve.outputs.pr_number != ''
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      checks: read
+      statuses: read
+      actions: read
+    runs-on: ${{ inputs.runner_labels }}
+    timeout-minutes: 15
+    concurrency:
+      group: pr-bot-${{ needs.resolve.outputs.pr_number }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Resolve CI toolkit ref
+        id: toolkit-ref
+        env:
+          REQUESTED_REF: ${{ inputs.toolkit_ref }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF}"
+          if [ -z "$ref" ]; then
+            ref="$BRANCH"
+            if ! git ls-remote --exit-code --heads https://github.com/suanova/ci-toolkit.git "refs/heads/${ref}" >/dev/null 2>&1; then
+              ref=main
+            fi
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout CI toolkit
+        uses: actions/checkout@v7
+        with:
+          repository: suanova/ci-toolkit
+          ref: ${{ steps.toolkit-ref.outputs.ref }}
+          path: .ci-toolkit
+          persist-credentials: false
+
+      - name: Mint SUANOVA_BOT token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ inputs.bot_client_id }}
+          private-key: ${{ secrets.SUANOVA_BOT_APP_PRIVATE_KEY }}
+          owner: suanova
+          repositories: ${{ inputs.bot_repositories || github.event.repository.name }}
+          # Only merge needs the App token; reads/comments/labels use github.token.
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Process comment commands
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+        run: python3 .ci-toolkit/scripts/pr_bot.py handle-comment
+
+      - name: Sync PR state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+        run: python3 .ci-toolkit/scripts/pr_bot.py sync
+
+      - name: Evaluate gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_BOT_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+          PR_BOT_SKIP_CHECKS: ${{ vars.PR_BOT_SKIP_CHECKS }}
+          PR_BOT_OWN_CHECKS: ${{ vars.PR_BOT_OWN_CHECKS }}
+        run: python3 .ci-toolkit/scripts/pr_bot.py gate

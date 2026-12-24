@@ -20,4 +20,4 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash
-          ./actionlint -ignore 'unexpected key "queue"' .github/workflows/repo-agent.yaml
+          ./actionlint -ignore 'unexpected key "queue"' .github/workflows/*.yaml

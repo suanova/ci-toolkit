@@ -123,6 +123,18 @@ class ApprovalTests(unittest.TestCase):
         self.assertTrue(res.approved)
 
 
+class VisibleMarkerTests(unittest.TestCase):
+    def test_visible_prow_marker(self):
+        sha = "c" * 40
+        body = f"LGTM label has been added.  <details>Git tree hash: {sha}</details>"
+        self.assertEqual(marker_tree_sha([c(1, "github-actions[bot]", body, typ="Bot")]), sha)
+
+    def test_marker_with_extra_text_is_ignored(self):
+        sha = "c" * 40
+        body = f"LGTM label has been added. <details>Git tree hash: {sha}</details> extra"
+        self.assertIsNone(marker_tree_sha([c(1, "github-actions[bot]", body, typ="Bot")]))
+
+
 class MarkerExactnessTests(unittest.TestCase):
     def test_marker_embedded_in_report_is_ignored(self):
         sha = "a" * 40

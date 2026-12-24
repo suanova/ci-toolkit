@@ -8,9 +8,31 @@ import re
 from .commands import parse_commands
 
 LGTM_MARKER_RE = re.compile(
+    r"LGTM label has been added\.\s+<details>Git tree hash:\s*"
+    r"([0-9a-fA-F]{40,64})</details>"
+)
+# Legacy format posted by earlier pr-bot versions; accept it so existing PRs
+# keep their marker across the upgrade.
+LEGACY_LGTM_MARKER_RE = re.compile(
     r"<!--\s*lgtm-tree-sha:\s*([0-9a-fA-F]{40,64}|cleared)\s*-->"
 )
 DEFAULT_BOT_LOGIN = "github-actions[bot]"
+
+
+def marker_value(body: str) -> str | None:
+    """Return the tree SHA / "cleared" when body is a marker comment."""
+    text = (body or "").strip()
+    match = LGTM_MARKER_RE.fullmatch(text)
+    if match:
+        return match.group(1).lower()
+    match = LEGACY_LGTM_MARKER_RE.fullmatch(text)
+    if match:
+        return match.group(1).lower()
+    return None
+
+
+def marker_comment_body(tree_sha: str) -> str:
+    return f"LGTM label has been added.  <details>Git tree hash: {tree_sha}</details>"
 
 
 def is_bot(user: dict | None) -> bool:
@@ -31,16 +53,15 @@ def marker_tree_sha(
             continue
         if (user.get("login") or "").lower() != trusted:
             continue
-        body = (comment.get("body") or "").strip()
         # Only accept a standalone marker comment, so another report posted by
         # the shared github-actions identity cannot be mistaken for a marker.
-        match = LGTM_MARKER_RE.fullmatch(body)
-        if match:
+        value = marker_value(comment.get("body") or "")
+        if value is not None:
             found.append(
                 (
                     str(comment.get("created_at") or ""),
                     int(comment.get("id") or 0),
-                    match.group(1).lower(),
+                    value,
                 )
             )
     if not found:

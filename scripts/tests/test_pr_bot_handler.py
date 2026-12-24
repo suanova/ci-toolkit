@@ -78,6 +78,9 @@ class FakeHandlerAPI:
     def request_reviewers(self, number, users):
         self.requested_reviewers.extend(users)
 
+    def delete_comment(self, comment_id):
+        self.comments = [c for c in self.comments if int(c.get("id") or 0) != int(comment_id)]
+
     def post_comment(self, number, body):
         self.next_id += 1
         self.comments.append(
@@ -130,7 +133,13 @@ class HandleCommentTests(unittest.TestCase):
         fire(api, "bob", "/lgtm")
         self.assertIn(LGTM_LABEL, api.added_labels)
         self.assertEqual(api.assignees, ["bob"])
-        self.assertTrue(any(f"lgtm-tree-sha:{TREE_A}" in x["body"] for x in api.comments))
+        self.assertTrue(
+            any(
+                f"LGTM label has been added." in x["body"]
+                and f"Git tree hash: {TREE_A}" in x["body"]
+                for x in api.comments
+            )
+        )
 
     def test_lgtm_author_and_non_owner_rejected(self):
         api = FakeHandlerAPI(make_pr())

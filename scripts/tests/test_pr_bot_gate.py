@@ -305,5 +305,15 @@ class GateFinalChecksTests(unittest.TestCase):
         self.assertEqual(len(latest), 2)
 
 
+class GateDoNotMergeLabelTests(unittest.TestCase):
+    def test_exact_do_not_merge_label_blocks(self):
+        api = FakeAPI(
+            [pr_doc(labels=("lgtm", "approved", "do-not-merge"))],
+            checks=[run(1, "ci")],
+        )
+        self.assertEqual(evaluate_gate(api, 7, sleep=lambda _: None), "do-not-merge")
+        self.assertEqual(api.merged, [])
+
+
 if __name__ == "__main__":
     unittest.main()

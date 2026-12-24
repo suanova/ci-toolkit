@@ -1,0 +1,81 @@
+"""Parse line-based Prow-style slash commands from comments."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+
+@dataclass(frozen=True)
+class Command:
+    name: str
+    arg: str = ""
+
+
+_COMMAND_RE = re.compile(r"^/([A-Za-z0-9_-]+)(?:\s+(.*))?$")
+
+
+def parse_commands(body: str) -> list[Command]:
+    commands: list[Command] = []
+    in_fence = False
+    fence_marker = ""
+    for raw_line in (body or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("```") or line.startswith("~~~"):
+            marker = line[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        if line.startswith(">"):
+            continue
+        match = _COMMAND_RE.match(line)
+        if not match:
+            continue
+        name = match.group(1).lower()
+        arg = (match.group(2) or "").strip().lower()
+
+        if name == "lgtm":
+            if arg in ("", "no-issue"):
+                commands.append(Command("lgtm", arg))
+            elif arg == "cancel":
+                commands.append(Command("lgtm-cancel"))
+        elif name == "remove-lgtm":
+            if not arg:
+                commands.append(Command("lgtm-cancel"))
+        elif name == "approve":
+            if arg in ("", "no-issue"):
+                commands.append(Command("approve", arg))
+            elif arg == "cancel":
+                commands.append(Command("approve-cancel"))
+        elif name == "remove-approve":
+            if not arg:
+                commands.append(Command("approve-cancel"))
+        elif name == "hold":
+            if not arg:
+                commands.append(Command("hold"))
+            elif arg == "cancel":
+                commands.append(Command("unhold"))
+        elif name in ("unhold", "remove-hold"):
+            if not arg:
+                commands.append(Command("unhold"))
+        elif name == "cc":
+            for user in _users(arg):
+                commands.append(Command("cc", user))
+        elif name == "assign":
+            for user in _users(arg):
+                commands.append(Command("assign", user))
+    return commands
+
+
+def _users(arg: str) -> list[str]:
+    users = []
+    for part in arg.replace(",", " ").split():
+        user = part.lstrip("@").strip().lower()
+        if user and user not in users:
+            users.append(user)
+    return users

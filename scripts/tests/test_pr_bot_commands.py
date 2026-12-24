@@ -1,0 +1,64 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pr_bot.commands import Command, parse_commands
+
+
+class CommandParserTests(unittest.TestCase):
+    def test_multiple_commands_and_variants(self):
+        body = """
+/lgtm no-issue
+/approve
+/hold
+/cc @Alice @bob
+/assign carol
+"""
+        self.assertEqual(
+            parse_commands(body),
+            [
+                Command("lgtm", "no-issue"),
+                Command("approve", ""),
+                Command("hold"),
+                Command("cc", "alice"),
+                Command("cc", "bob"),
+                Command("assign", "carol"),
+            ],
+        )
+
+    def test_cancel_variants_and_case(self):
+        self.assertEqual(
+            parse_commands(
+                "/LGTM CANCEL\n/remove-lgtm\n/approve cancel\n/remove-approve\n"
+                "/hold cancel\n/unhold\n/remove-hold\n"
+            ),
+            [
+                Command("lgtm-cancel"),
+                Command("lgtm-cancel"),
+                Command("approve-cancel"),
+                Command("approve-cancel"),
+                Command("unhold"),
+                Command("unhold"),
+                Command("unhold"),
+            ],
+        )
+
+    def test_ignores_code_fences_and_quotes(self):
+        body = """```yaml
+/lgtm
+```
+> /approve
+please /hold
+/lgtm
+"""
+        self.assertEqual(parse_commands(body), [Command("lgtm", "")])
+
+    def test_ignores_unknown_and_empty(self):
+        self.assertEqual(parse_commands(""), [])
+        self.assertEqual(parse_commands("/unknown foo\n/lgtm extra"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

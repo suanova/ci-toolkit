@@ -1,0 +1,251 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pr_bot.handler import (
+    APPROVED_LABEL,
+    HOLD_LABEL,
+    LGTM_LABEL,
+    WIP_LABEL,
+    handle_comment,
+    handle_sync,
+)
+
+TREE_A = "a" * 40
+TREE_B = "b" * 40
+
+
+class FakeHandlerAPI:
+    def __init__(self, pr, owners_text=None, tree=TREE_A):
+        self.pr = pr
+        self.owners_text = owners_text if owners_text is not None else "approvers:\n  - alice\n  - author\nreviewers:\n  - bob\n"
+        self.tree = tree
+        self.labels = [dict(item) if isinstance(item, dict) else {"name": item} for item in pr.get("labels", [])]
+        self.pr["labels"] = self.labels
+        self.comments = []
+        self.review_comments = []
+        self.reviews = []
+        self.assignees = []
+        self.review_requests = []
+        self.added_labels = []
+        self.removed_labels = []
+        self.ensured_labels = []
+        self.requested_reviewers = []
+        self.next_id = 100
+
+    def get_pull(self, number):
+        return self.pr
+
+    def get_contents(self, path, ref):
+        if path in ("OWNERS", ".github/OWNERS"):
+            return self.owners_text
+        return None
+
+    def list_pull_files_all(self, number):
+        return [{"filename": "a.txt"}]
+
+    def list_issue_comments_all(self, number):
+        return self.comments
+
+    def list_review_comments_all(self, number):
+        return self.review_comments
+
+    def list_reviews_all(self, number):
+        return self.reviews
+
+    def get_commit(self, ref):
+        return {"commit": {"tree": {"sha": self.tree}}}
+
+    def ensure_label(self, name, color="ededed", description=""):
+        self.ensured_labels.append(name)
+
+    def add_labels(self, number, labels):
+        self.added_labels.extend(labels)
+        for label in labels:
+            if label not in [l["name"] for l in self.labels]:
+                self.labels.append({"name": label})
+
+    def remove_label(self, number, label):
+        self.removed_labels.append(label)
+        self.labels = [l for l in self.labels if l["name"] != label]
+        self.pr["labels"] = self.labels
+
+    def add_assignees(self, number, users):
+        self.assignees.extend(users)
+
+    def request_reviewers(self, number, users):
+        self.requested_reviewers.extend(users)
+
+    def post_comment(self, number, body):
+        self.next_id += 1
+        self.comments.append(
+            {
+                "id": self.next_id,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": body,
+                "created_at": f"2026-01-01T00:00:{self.next_id % 60:02d}Z",
+            }
+        )
+
+
+def make_pr(labels=(), title="Feature", author="author"):
+    return {
+        "number": 7,
+        "title": title,
+        "user": {"login": author, "type": "User"},
+        "head": {"sha": "headsha"},
+        "base": {"ref": "main"},
+        "labels": [{"name": l} for l in labels],
+        "assignees": [],
+    }
+
+
+def comment_event(login, body, typ="User"):
+    return {
+        "issue": {"number": 7, "pull_request": {}},
+        "comment": {"user": {"login": login, "type": typ}, "body": body},
+    }
+
+
+def fire(api, login, body, typ="User"):
+    event = comment_event(login, body, typ)
+    api.next_id += 1
+    api.comments.append(
+        {
+            "id": api.next_id,
+            "user": dict(event["comment"]["user"]),
+            "body": body,
+            "created_at": f"2026-01-01T00:00:{api.next_id % 60:02d}Z",
+        }
+    )
+    handle_comment(api, event)
+
+
+class HandleCommentTests(unittest.TestCase):
+    def test_lgtm_by_reviewer_adds_label_assignee_marker(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "bob", "/lgtm")
+        self.assertIn(LGTM_LABEL, api.added_labels)
+        self.assertEqual(api.assignees, ["bob"])
+        self.assertTrue(any(f"lgtm-tree-sha:{TREE_A}" in x["body"] for x in api.comments))
+
+    def test_lgtm_author_and_non_owner_rejected(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "author", "/lgtm")
+        self.assertEqual(api.comments[-1]["body"], "you cannot LGTM your own PR.")
+        self.assertNotIn(LGTM_LABEL, api.added_labels)
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "mallory", "/lgtm")
+        self.assertIn("not a reviewer or approver", api.comments[-1]["body"])
+        self.assertEqual(api.added_labels, [])
+
+    def test_lgtm_from_code_fence_ignored(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "bob", "```\n/lgtm\n```")
+        self.assertEqual(api.added_labels, [])
+        self.assertEqual([c for c in api.comments if c["user"]["login"] == "github-actions[bot]"], [])
+
+    def test_lgtm_cancel_by_author(self):
+        api = FakeHandlerAPI(make_pr(labels=[LGTM_LABEL]))
+        fire(api, "author", "/lgtm cancel")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+
+    def test_approve_recompute_and_non_approver(self):
+        api = FakeHandlerAPI(make_pr(author="dave"))
+        fire(api, "mallory", "/approve")
+        self.assertNotIn(APPROVED_LABEL, api.added_labels)
+        api = FakeHandlerAPI(make_pr(author="dave"))
+        fire(api, "alice", "/approve")
+        self.assertIn(APPROVED_LABEL, api.added_labels)
+
+    def test_hold_and_cc_assign(self):
+        api = FakeHandlerAPI(make_pr(labels=[HOLD_LABEL]))
+        fire(api, "alice", "/hold cancel\n/cc @bob\n/assign carol")
+        self.assertIn(HOLD_LABEL, api.removed_labels)
+        self.assertEqual(api.requested_reviewers, ["bob"])
+        self.assertEqual(api.assignees, ["carol"])
+
+    def test_bot_comment_ignored(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "github-actions[bot]", "/lgtm", typ="Bot")
+        self.assertEqual(api.added_labels, [])
+
+
+class HandleSyncTests(unittest.TestCase):
+    def test_tree_change_removes_lgtm(self):
+        api = FakeHandlerAPI(make_pr(labels=[LGTM_LABEL]), tree=TREE_B)
+        api.comments.append(
+            {
+                "id": 1,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": f"<!-- lgtm-tree-sha:{TREE_A} -->",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        )
+        api.pr["assignees"] = [{"login": "bob", "type": "User"}]
+        handle_sync(api, 7, "pull_request_target", "synchronize")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+        self.assertTrue(any("New changes are detected" in c["body"] for c in api.comments))
+        self.assertEqual(api.requested_reviewers, ["bob"])
+
+    def test_same_tree_keeps_lgtm(self):
+        api = FakeHandlerAPI(make_pr(labels=[LGTM_LABEL]), tree=TREE_A)
+        api.comments.append(
+            {
+                "id": 1,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": f"<!-- lgtm-tree-sha:{TREE_A} -->",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        )
+        handle_sync(api, 7, "pull_request_target", "synchronize")
+        self.assertNotIn(LGTM_LABEL, api.removed_labels)
+
+    def test_forged_marker_ignored_and_missing_marker_fails_closed(self):
+        api = FakeHandlerAPI(make_pr(labels=[LGTM_LABEL]), tree=TREE_A)
+        api.comments.append(
+            {
+                "id": 1,
+                "user": {"login": "mallory", "type": "User"},
+                "body": f"<!-- lgtm-tree-sha:{TREE_A} -->",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        )
+        handle_sync(api, 7, "pull_request_target", "synchronize")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+
+    def test_cancel_clears_marker_so_manual_readd_fails_closed(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "bob", "/lgtm")
+        fire(api, "bob", "/lgtm cancel")
+        api.pr["labels"].append({"name": LGTM_LABEL})
+        api.labels = api.pr["labels"]
+        handle_sync(api, 7, "pull_request_target", "labeled")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+
+    def test_manual_lgtm_label_without_marker_removed_on_labeled(self):
+        api = FakeHandlerAPI(make_pr(labels=[LGTM_LABEL]), tree=TREE_A)
+        handle_sync(api, 7, "pull_request_target", "labeled")
+        self.assertIn(LGTM_LABEL, api.removed_labels)
+
+    def test_wip_label_added_and_removed(self):
+        api = FakeHandlerAPI(make_pr(title="WIP: feature"))
+        handle_sync(api, 7, "pull_request_target", "edited")
+        self.assertIn(WIP_LABEL, api.added_labels)
+        api = FakeHandlerAPI(make_pr(labels=[WIP_LABEL], title="feature"))
+        handle_sync(api, 7, "pull_request_target", "edited")
+        self.assertIn(WIP_LABEL, api.removed_labels)
+
+    def test_review_sync_recomputes_approved(self):
+        api = FakeHandlerAPI(make_pr())
+        api.reviews.append(
+            {"id": 4, "user": {"login": "alice", "type": "User"}, "state": "APPROVE", "body": "", "submitted_at": "2026-01-01T00:00:00Z"}
+        )
+        handle_sync(api, 7, "pull_request_review", "submitted")
+        self.assertIn(APPROVED_LABEL, api.added_labels)
+
+
+if __name__ == "__main__":
+    unittest.main()

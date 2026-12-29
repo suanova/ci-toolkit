@@ -79,9 +79,16 @@ def parse_commands(body: str) -> list[Command]:
     return commands
 
 
+_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))")
+
+
 def _users(arg: str) -> list[str]:
+    # When @mentions are present, ignore the surrounding prose so
+    # "/cc @alice @bob please take a look" only targets alice and bob.
+    mentions = [m.lower() for m in _MENTION_RE.findall(arg)]
+    candidates = mentions if mentions else arg.replace(",", " ").split()
     users = []
-    for part in arg.replace(",", " ").split():
+    for part in candidates:
         user = part.lstrip("@").strip().lower()
         if user and user not in users:
             users.append(user)

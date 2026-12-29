@@ -66,5 +66,13 @@ class CommandFenceTests(unittest.TestCase):
         self.assertEqual(parse_commands(body), [])
 
 
+class CcProseTests(unittest.TestCase):
+    def test_mentions_ignore_trailing_prose(self):
+        self.assertEqual(
+            parse_commands("/cc @user1 @user2 please take a look, thx."),
+            [Command("cc", "user1"), Command("cc", "user2")],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,14 +82,16 @@ def parse_owners(text: str) -> Owners:
             item = stripped[1:].strip()
             if not item or item.startswith("["):
                 raise OwnersParseError(f"line {lineno}: nested or empty list item is unsupported")
-            getattr(owners, current).add(_scalar(item))
+            value = _scalar(item)
+            if current in ("approvers", "reviewers"):
+                getattr(owners, current).add(value)
             continue
         if not indented:
             if ":" not in stripped:
                 raise OwnersParseError(f"line {lineno}: expected 'key:'")
             key, rest = stripped.split(":", 1)
             key = key.strip()
-            if key not in ("approvers", "reviewers"):
+            if key not in ("approvers", "reviewers", "emeritus_approvers"):
                 raise OwnersParseError(f"line {lineno}: unsupported OWNERS key {key!r}")
             if key in seen_keys:
                 raise OwnersParseError(f"line {lineno}: duplicate key {key!r}")
@@ -98,7 +100,8 @@ def parse_owners(text: str) -> Owners:
             rest = rest.strip()
             if rest:
                 values = _inline_list(rest)
-                getattr(owners, current).update(values)
+                if current in ("approvers", "reviewers"):
+                    getattr(owners, current).update(values)
                 current = None
             continue
         raise OwnersParseError(f"line {lineno}: expected list item '- username'")
@@ -128,10 +131,19 @@ def load_dir_owners(api, ref: str, directory: str, cache: dict | None = None) ->
         return cache[key]
     for candidate in owners_candidates(directory):
         text = api.get_contents(candidate, ref)
-        if text is not None:
+        if text is None:
+            continue
+        try:
             parsed = parse_owners(text)
-            cache[key] = parsed
-            return parsed
+        except OwnersParseError:
+            # Vendored upstream trees (e.g. kubespray/OWNERS) use Prow fields
+            # or layouts we do not support; ignore them and fall back to the
+            # ancestors. Root OWNERS errors still fail closed.
+            if directory in ("", "."):
+                raise
+            continue
+        cache[key] = parsed
+        return parsed
     cache[key] = Owners()
     return cache[key]
 

@@ -90,5 +90,29 @@ class OwnersDashTests(unittest.TestCase):
             parse_owners("approvers:\n-alice\n")
 
 
+class EmeritusAndSubdirOwnersTests(unittest.TestCase):
+    def test_emeritus_approvers_is_ignored(self):
+        owners = parse_owners(
+            "approvers:\n  - alice\nreviewers:\n  - bob\n"
+            "emeritus_approvers:\n  - carol\n"
+        )
+        self.assertEqual(owners.approvers, {"alice"})
+        self.assertEqual(owners.reviewers, {"bob"})
+        self.assertNotIn("carol", owners.lgtm_capable)
+
+    def test_unsupported_subdir_owners_falls_back_to_ancestors(self):
+        api = FakeContentsApi({
+            "OWNERS": "approvers:\n  - alice\n",
+            "deployments/OWNERS": "filters:\n  - path: foo\n",
+        })
+        result = owners_for_files(api, "main", ["deployments/a.yml"])
+        self.assertEqual(result["deployments/a.yml"].approvers, {"alice"})
+
+    def test_malformed_root_owners_still_fails_closed(self):
+        api = FakeContentsApi({"OWNERS": "filters:\n  - path: foo\n"})
+        with self.assertRaises(OwnersParseError):
+            owners_for_files(api, "main", ["a.yml"])
+
+
 if __name__ == "__main__":
     unittest.main()

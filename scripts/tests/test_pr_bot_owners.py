@@ -99,6 +99,11 @@ class EmeritusAndSubdirOwnersTests(unittest.TestCase):
         self.assertEqual(owners.approvers, {"alice"})
         self.assertEqual(owners.reviewers, {"bob"})
         self.assertNotIn("carol", owners.lgtm_capable)
+        inline = parse_owners("approvers: [alice]\nemeritus_approvers: [carol]\n")
+        self.assertEqual(inline.approvers, {"alice"})
+        self.assertNotIn("carol", inline.lgtm_capable)
+        empty = parse_owners("approvers: [alice]\nemeritus_approvers: []\n")
+        self.assertEqual(empty.approvers, {"alice"})
 
     def test_unsupported_subdir_owners_falls_back_to_ancestors(self):
         api = FakeContentsApi({
@@ -110,6 +115,9 @@ class EmeritusAndSubdirOwnersTests(unittest.TestCase):
 
     def test_malformed_root_owners_still_fails_closed(self):
         api = FakeContentsApi({"OWNERS": "filters:\n  - path: foo\n"})
+        with self.assertRaises(OwnersParseError):
+            owners_for_files(api, "main", ["a.yml"])
+        api = FakeContentsApi({".github/OWNERS": "filters:\n  - path: foo\n"})
         with self.assertRaises(OwnersParseError):
             owners_for_files(api, "main", ["a.yml"])
 

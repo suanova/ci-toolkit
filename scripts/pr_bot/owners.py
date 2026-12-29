@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import sys
 
 
 class OwnersParseError(ValueError):
@@ -64,7 +65,11 @@ def _inline_list(value: str) -> list[str]:
 
 
 def parse_owners(text: str) -> Owners:
-    """Parse the minimal OWNERS YAML subset used by suanova repos."""
+    """Parse the minimal OWNERS YAML subset used by suanova repos.
+
+    ``emeritus_approvers`` is accepted but ignored (never counts as an
+    approver or reviewer).
+    """
     owners = Owners()
     current: str | None = None
     seen_keys: set[str] = set()
@@ -135,13 +140,14 @@ def load_dir_owners(api, ref: str, directory: str, cache: dict | None = None) ->
             continue
         try:
             parsed = parse_owners(text)
-        except OwnersParseError:
+        except OwnersParseError as exc:
             # Vendored upstream trees (e.g. kubespray/OWNERS) use Prow fields
             # or layouts we do not support; ignore them and fall back to the
             # ancestors. Root OWNERS errors still fail closed.
             if directory in ("", "."):
                 raise
-            continue
+            print(f"pr-bot: ignoring unsupported OWNERS {candidate}: {exc}", file=sys.stderr)
+            break
         cache[key] = parsed
         return parsed
     cache[key] = Owners()

@@ -73,6 +73,19 @@ class CcProseTests(unittest.TestCase):
             [Command("cc", "user1"), Command("cc", "user2")],
         )
 
+    def test_mention_boundaries(self):
+        self.assertEqual(parse_commands("/cc @org/team"), [])
+        self.assertEqual(parse_commands("/cc @foo_bar"), [])
+        self.assertEqual(
+            parse_commands("/cc @alice, @bob。"), [Command("cc", "alice"), Command("cc", "bob")]
+        )
+
+    def test_assign_prose(self):
+        self.assertEqual(
+            parse_commands("/assign @carol please help"),
+            [Command("assign", "carol")],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

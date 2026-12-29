@@ -398,5 +398,56 @@ class MarkerDeleteFailureTests(unittest.TestCase):
         self.assertTrue(any("New changes are detected" in c["body"] for c in api.comments))
 
 
+class CcAggregationTests(unittest.TestCase):
+    def test_cc_multiple_users_one_request_and_one_error(self):
+        from repo_agent.github_api import GitHubError
+
+        class RejectingAPI(FakeHandlerAPI):
+            def __init__(self, pr):
+                super().__init__(pr)
+                self.review_calls = []
+
+            def request_reviewers(self, number, users):
+                self.review_calls.append(list(users))
+                raise GitHubError(422, "not a collaborator")
+
+        api = RejectingAPI(make_pr())
+        fire(api, "bob", "/cc @outsider1 @outsider2 please take a look")
+        self.assertEqual(
+            api.review_calls,
+            [["outsider1", "outsider2"], ["outsider1"], ["outsider2"]],
+        )
+        errors = [c for c in api.comments if "could not request review" in c["body"]]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("outsider1, outsider2", errors[0]["body"])
+
+    def test_cc_mentions_with_prose_requests_only_mentions(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "bob", "/cc @bob @carol please check")
+        self.assertEqual(api.requested_reviewers, ["bob", "carol"])
+
+    def test_cc_partial_invalid_user_reports_only_failed(self):
+        from repo_agent.github_api import GitHubError
+
+        class PartialAPI(FakeHandlerAPI):
+            def request_reviewers(self, number, users):
+                if "outsider" in users:
+                    raise GitHubError(422, "not a collaborator")
+                self.requested_reviewers.extend(users)
+
+        api = PartialAPI(make_pr())
+        fire(api, "bob", "/cc @bob @outsider please check")
+        self.assertEqual(api.requested_reviewers, ["bob"])
+        errors = [c for c in api.comments if "could not request review" in c["body"]]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("from outsider", errors[0]["body"])
+        self.assertNotIn("from bob", errors[0]["body"])
+
+    def test_assign_aggregation(self):
+        api = FakeHandlerAPI(make_pr())
+        fire(api, "bob", "/assign @carol @dave please")
+        self.assertEqual(api.assignees, ["carol", "dave"])
+
+
 if __name__ == "__main__":
     unittest.main()

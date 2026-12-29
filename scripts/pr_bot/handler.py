@@ -129,6 +129,28 @@ def approval_coverage_ok(api, pr: dict) -> bool:
     return result.approved
 
 
+def _apply_users(api, call, number: int, users: list[str]):
+    """Apply a batched user API call, falling back per user on 422.
+
+    Returns (failed_users, error). GitHub rejects the whole request when any
+    login is invalid, so retry individually to keep the valid ones and report
+    only the failures in a single comment.
+    """
+    try:
+        call(number, users)
+        return [], None
+    except GitHubError as exc:
+        if len(users) == 1:
+            return users, exc
+        failed = []
+        for user in users:
+            try:
+                call(number, [user])
+            except GitHubError:
+                failed.append(user)
+        return failed, exc
+
+
 def recompute_approved(api, pr: dict, owners_by_file) -> bool:
     number = pr["number"]
     issue_comments = api.list_issue_comments_all(number)
@@ -187,6 +209,8 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
                 api.remove_label(number, APPROVED_LABEL)
                 labels.discard(APPROVED_LABEL)
     need_recompute = False
+    cc_users: list[str] = []
+    assign_users: list[str] = []
 
     for cmd in commands:
         if cmd.name == "lgtm":
@@ -242,15 +266,25 @@ def handle_comment(api, event: dict, trusted_bot_login: str = DEFAULT_BOT_LOGIN)
             api.remove_label(number, HOLD_LABEL)
             labels.discard(HOLD_LABEL)
         elif cmd.name == "cc" and cmd.arg:
-            try:
-                api.request_reviewers(number, [cmd.arg])
-            except GitHubError as exc:
-                api.post_comment(number, f"@{actor} could not request review from {cmd.arg}: {exc}")
+            if cmd.arg not in cc_users:
+                cc_users.append(cmd.arg)
         elif cmd.name == "assign" and cmd.arg:
-            try:
-                api.add_assignees(number, [cmd.arg])
-            except GitHubError as exc:
-                api.post_comment(number, f"@{actor} could not assign {cmd.arg}: {exc}")
+            if cmd.arg not in assign_users:
+                assign_users.append(cmd.arg)
+
+    if cc_users:
+        failed, error = _apply_users(api, api.request_reviewers, number, cc_users)
+        if failed:
+            api.post_comment(
+                number,
+                f"@{actor} could not request review from {', '.join(failed)}: {error}",
+            )
+    if assign_users:
+        failed, error = _apply_users(api, api.add_assignees, number, assign_users)
+        if failed:
+            api.post_comment(
+                number, f"@{actor} could not assign {', '.join(failed)}: {error}"
+            )
 
     if need_recompute:
         pr = api.get_pull(number)
